@@ -73,11 +73,7 @@ export function Header() {
         <Link to="/" className="shrink-0" onClick={() => setOpen(false)}>
           <img src={logo} alt="Chirex Logistics" className={isHome ? "h-20 w-auto md:h-32" : "h-12 w-auto md:h-14"} />
         </Link>
-        <div className="flex flex-col items-end gap-2">
-          <Link to="/management" className="inline-flex max-w-[50vw] items-center gap-2 truncate rounded-full border border-primary/20 bg-background/95 px-4 py-2 text-xs font-bold uppercase tracking-wide text-primary shadow-sm transition-colors hover:bg-brand-red hover:text-brand-red-foreground lg:hidden">
-            <UserRound className="h-4 w-4" />
-            {account?.name ?? "Account Access"}
-          </Link>
+        <div className="flex items-center gap-2 lg:flex-col lg:items-end lg:gap-2">
           <button type="button" onClick={openAccountAccess} className="hidden max-w-[14rem] items-center gap-2 truncate rounded-full border border-primary/20 bg-background/95 px-4 py-2 text-xs font-bold uppercase tracking-wide text-primary shadow-sm transition-colors hover:bg-brand-red hover:text-brand-red-foreground lg:inline-flex">
             <UserRound className="h-4 w-4" />
             {account?.name ?? "Account Access"}
@@ -108,6 +104,11 @@ export function Header() {
               className="block border-b border-primary-foreground/10 px-5 py-3 font-display text-sm font-bold uppercase text-primary-foreground"
               activeProps={{ className: "bg-brand-red" }}>{n.label}</Link>
           ))}
+          <Link to="/management" onClick={() => setOpen(false)}
+            className="flex w-full items-center gap-2 border-t border-primary-foreground/10 px-5 py-3 font-display text-sm font-bold uppercase text-primary-foreground">
+            <UserRound className="h-4 w-4" />
+            <span className="min-w-0 flex-1 truncate">{account?.name ?? "Account Access"}</span>
+          </Link>
         </nav>
       )}
       <Dialog open={accountAccessOpen} onOpenChange={setAccountAccessOpen}>
