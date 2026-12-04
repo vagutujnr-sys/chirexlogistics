@@ -6,6 +6,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },
+  server: { watch: { ignored: ["**/.output/**", "**/.vercel/**"] } },
   plugins: [
     tanstackStart({ server: { entry: "server" } }),
     nitro(),
