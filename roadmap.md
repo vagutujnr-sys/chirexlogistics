@@ -1,0 +1,2 @@
+- [x] Build full Chirex site
+- [x] Home header transparent, bigger logo, rounded menu, tighter hero gap
