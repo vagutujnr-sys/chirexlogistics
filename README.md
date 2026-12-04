@@ -17,6 +17,12 @@ npm test
 npx tsc --noEmit
 ```
 
+## Vercel deployment
+
+This application uses TanStack Start with Nitro for server-side rendering. Import the GitHub repository into Vercel and select the **TanStack Start** framework preset if it is available. If it is not listed, use **Other**, keep the build command as `npm run build`, and leave the output directory unset so Nitro can generate Vercel's server output. The Nitro Vite plugin is enabled in [`vite.config.ts`](./vite.config.ts).
+
+Add `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_MAPBOX_ACCESS_TOKEN` to the Vercel project's Environment Variables for the environments you deploy. These are client-side values; do not add `SUPABASE_SERVICE_ROLE_KEY` or `APP_AUTH_SECRET` to Vercel. Configure those only as Supabase Edge Function secrets.
+
 ## Supabase setup
 
 1. Copy the values for your Supabase project URL and publishable (or legacy anon) key into `.env`. Add a public Mapbox access token to enable the live map.
