@@ -65,11 +65,7 @@ export type FleetJob = {
 
 export type PublicTrackingResult = {
   trackingId: string;
-  cargo: string;
-  origin: string;
-  destination: string;
   status: JobStatus;
-  deliveryDate: string;
 };
 
 export type FleetInvoice = {

@@ -23,6 +23,8 @@ This application uses TanStack Start with Nitro for server-side rendering. Impor
 
 Add `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_MAPBOX_ACCESS_TOKEN` to the Vercel project's Environment Variables for the environments you deploy. These are client-side values; do not add `SUPABASE_SERVICE_ROLE_KEY` or `APP_AUTH_SECRET` to Vercel. Configure those only as Supabase Edge Function secrets.
 
+The installable Chirex PWA starts at `/app`. Sign-in and portal data require a network connection; the service worker caches static app assets but does not cache account data.
+
 ## Supabase setup
 
 1. Copy the values for your Supabase project URL and publishable (or legacy anon) key into `.env`. Add a public Mapbox access token to enable the live map.
@@ -51,4 +53,4 @@ Add `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_MAPBOX_ACCESS_TOKEN
    If you previously set a `BOOTSTRAP_SECRET` for this project, remove it with `supabase secrets unset --project-ref $projectRef BOOTSTRAP_SECRET`. `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are provided to the Edge Function by Supabase. Never add these secrets or `APP_AUTH_SECRET` to `.env` or browser code.
 5. Restart the Vite server and sign in with the PIN chosen in `first-admin.sql`.
 
-Account PINs are salted and hashed in Postgres. Portal data access is routed through the `portal` Edge Function, which validates role and session before reading or changing records. PIN and public tracking attempts are rate-limited per source IP. Shipment tracking is available directly on the home page and at `/track` without signing in, using the unguessable tracking number shown to the customer; public results include delivery progress and route details only. Driver check-ins and project changes appear in open workspaces within 30 seconds. The management state starts empty; add trucks, accounts, projects, and invoices from the administrator portal.
+Account PINs are salted and hashed in Postgres. Portal data access is routed through the `portal` Edge Function, which validates role and session before reading or changing records. PIN and public tracking attempts are rate-limited per source IP. Shipment tracking is available directly on the home page and at `/track` without signing in, using the six-digit `CHX-######` tracking number; public results reveal status and delivery progress only. Existing 32-character tracking numbers remain supported. Driver check-ins and project changes appear in open workspaces within 30 seconds. The management state starts empty; add trucks, accounts, projects, and invoices from the administrator portal.

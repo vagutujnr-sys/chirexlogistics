@@ -19,11 +19,7 @@ type ManagementData = {
 };
 type PublicTrackingResult = {
   trackingId: string;
-  cargo: string;
-  origin: string;
-  destination: string;
   status: JobStatus;
-  deliveryDate: string;
 };
 type RequestBody = {
   action?: string;
@@ -241,7 +237,7 @@ Deno.serve(async (request) => {
       if (!allowed) return jsonResponse({ error: "Too many tracking searches. Please try again in 15 minutes." }, 429);
 
       const trackingId = typeof payload["trackingId"] === "string" ? payload["trackingId"].trim().toUpperCase() : "";
-      if (!/^CHX-[0-9A-F]{32}$/.test(trackingId)) {
+      if (!/^CHX-(?:\d{6}|[0-9A-F]{32})$/.test(trackingId)) {
         return jsonResponse({ result: { shipment: null } });
       }
 
@@ -253,11 +249,7 @@ Deno.serve(async (request) => {
 
       const shipment: PublicTrackingResult = {
         trackingId,
-        cargo: String(job["cargo"] ?? ""),
-        origin: String(job["origin"] ?? ""),
-        destination: String(job["destination"] ?? ""),
         status,
-        deliveryDate: String(job["deliveryDate"] ?? ""),
       };
       return jsonResponse({ result: { shipment } });
     }

@@ -46,6 +46,7 @@ import { Label } from "@/components/ui/label";
 import { PinAccessPanel } from "@/components/management/PinAccessPanel";
 import { TawkWidget } from "@/components/site/TawkWidget";
 import logo from "@/assets/chirex_logistics_logo.png";
+import { generateTrackingId } from "@/lib/tracking-id";
 import {
   callPortal,
   clearManagementSession,
@@ -247,14 +248,13 @@ function Management() {
     }
 
     try {
-      const account = await callPortal<ManagementAccount>("create_account", {
+      const { account } = await callPortal<{ account: ManagementAccount & { pin: string } }>("create_account", {
         name,
         email,
         phone: values.phone.trim(),
         role: values.role,
       });
-      const { pin: _pin, ...accountRecord } = account;
-      setAccounts((current) => [...current, accountRecord]);
+      setAccounts((current) => [...current, account]);
       const driverId = account.driverId;
       if (account.role === "driver" && driverId) {
         updateData((current) => current.drivers.some((driver) => driver.id === account.driverId)
@@ -368,6 +368,7 @@ function OwnerPortal({
   const [jobDialogOpen, setJobDialogOpen] = useState(false);
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [assignmentJob, setAssignmentJob] = useState<FleetJob | null>(null);
+  const [projectDetailsJob, setProjectDetailsJob] = useState<FleetJob | null>(null);
   const [selectedTruckId, setSelectedTruckId] = useState<string | null>(null);
   const selectTruck = useCallback((truckId: string) => setSelectedTruckId(truckId), []);
 
@@ -461,9 +462,12 @@ function OwnerPortal({
 
   function createJob(values: Omit<FleetJob, "id" | "status" | "truckId" | "driverId">) {
     let trackingId: string;
-    do {
-      trackingId = `CHX-${crypto.randomUUID().replace(/-/g, "").toUpperCase()}`;
-    } while (data.jobs.some((job) => job.trackingId === trackingId || job.id === trackingId));
+    try {
+      trackingId = generateTrackingId(data.jobs);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "A tracking number could not be generated.");
+      return;
+    }
 
     const job: FleetJob = {
       ...values,
@@ -538,9 +542,9 @@ function OwnerPortal({
   }, []);
 
   return (
-    <div className="min-h-screen bg-secondary/50 pb-20 md:h-screen md:overflow-hidden md:pb-0">
+    <div className="min-h-screen overflow-x-clip bg-secondary/50 pb-32 md:h-screen md:overflow-hidden md:pb-0">
       <div className="flex min-h-[calc(100vh-5rem)] flex-col md:h-screen md:flex-row">
-        <aside className="sticky top-0 z-30 w-full shrink-0 border-b border-border bg-card p-3 shadow-sm md:fixed md:inset-y-0 md:left-0 md:h-screen md:w-60 md:overflow-y-auto md:border-b-0 md:border-r md:p-5">
+        <aside className="z-30 w-full shrink-0 border-b border-border bg-card p-3 shadow-sm md:fixed md:inset-y-0 md:left-0 md:h-screen md:w-60 md:overflow-y-auto md:border-b-0 md:border-r md:p-5">
           <div className="flex items-center gap-3 px-2 py-2">
             <img src={logo} alt="Chirex Logistics" className="h-9 w-auto" />
             <span className="min-w-0 flex-1 truncate text-sm font-bold text-primary md:hidden">{user.name}</span>
@@ -559,8 +563,8 @@ function OwnerPortal({
           </div>
         </aside>
 
-        <main className={`min-w-0 flex-1 md:ml-60 md:h-screen ${tab === "map" || tab === "support" ? "flex flex-col overflow-hidden p-0" : "p-4 md:overflow-y-auto md:p-8"}`}>
-          <header className="flex min-h-20 shrink-0 items-center justify-between gap-4 border-b border-border bg-background/95 px-4 py-3 backdrop-blur md:px-8">
+        <main className="flex min-w-0 flex-1 flex-col md:ml-60 md:h-screen md:overflow-hidden">
+          <header className="sticky top-0 z-30 flex min-h-20 shrink-0 items-center justify-between gap-4 border-b border-border bg-background/95 px-4 py-3 backdrop-blur md:px-8">
             <div className="min-w-0">
               <p className="text-xs font-bold uppercase tracking-[0.16em] text-brand-red">Operations</p>
               <h1 className="truncate text-xl font-extrabold uppercase text-primary md:text-2xl">{headings[tab]}</h1>
@@ -574,9 +578,9 @@ function OwnerPortal({
             </div>
           </header>
 
-          <div className={tab === "map" || tab === "support" ? "relative flex min-h-[calc(100svh-10rem)] flex-1 overflow-hidden md:min-h-0" : "p-4 md:p-0"}>
+          <div className={tab === "map" || tab === "support" ? "relative flex min-h-[calc(100svh-10rem)] min-w-0 flex-1 overflow-hidden md:min-h-0" : "min-h-0 min-w-0 flex-1 overflow-x-clip p-4 md:overflow-y-auto md:p-8"}>
           {tab === "overview" && (
-            <OwnerOverview data={data} onOpenMap={() => setTab("map")} onAssign={setAssignmentJob} />
+            <OwnerOverview data={data} onOpenMap={() => setTab("map")} onAssign={setAssignmentJob} onViewProject={setProjectDetailsJob} />
           )}
           {tab === "trucks" && (
             <section id="client-deliveries" className="scroll-mt-24 rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
@@ -605,7 +609,7 @@ function OwnerPortal({
                 <div><h2 className="text-lg font-bold text-primary">Project assignments</h2><p className="mt-1 text-sm text-muted-foreground">Create a job, then assign a truck and driver.</p></div>
                 <button onClick={() => setJobDialogOpen(true)} className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:bg-brand-red"><Plus className="h-4 w-4" /> New project</button>
               </div>
-              <JobTable jobs={data.jobs} trucks={data.trucks} drivers={data.drivers} onAssign={setAssignmentJob} />
+              <JobTable jobs={data.jobs} trucks={data.trucks} drivers={data.drivers} onAssign={setAssignmentJob} onView={setProjectDetailsJob} />
             </section>
           )}
           {tab === "invoices" && (
@@ -620,12 +624,17 @@ function OwnerPortal({
           {tab === "accounts" && (
             <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <div><h2 className="text-lg font-bold text-primary">People and access PINs</h2><p className="mt-1 text-sm text-muted-foreground">Only administrators can create accounts. Each person receives a unique five-digit PIN.</p></div>
-                <button onClick={() => setAccountDialogOpen(true)} className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:bg-brand-red"><Plus className="h-4 w-4" /> Create account</button>
+                <div><h2 className="text-lg font-bold text-primary">People and access PINs</h2><p className="mt-1 text-sm text-muted-foreground">Only administrators can create accounts. Each person receives a unique five-digit PIN, stored as a hash.</p></div>
+                <div className="flex items-center gap-2">
+                  <Link to="/app" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-2 text-xs font-semibold text-primary hover:border-primary">
+                    <UserRound className="h-3.5 w-3.5" /> Open app
+                  </Link>
+                  <button onClick={() => setAccountDialogOpen(true)} className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:bg-brand-red"><Plus className="h-4 w-4" /> Create account</button>
+                </div>
               </div>
               {createdAccount && (
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-emerald-950">
-                  <p><span className="font-bold">{createdAccount.name}</span> access PIN: <strong className="ml-1 font-mono text-lg tracking-widest">{createdAccount.pin}</strong><span className="ml-2 text-xs">This PIN is shown only once.</span></p>
+                  <p><span className="font-bold">{createdAccount.name}</span> access PIN: <strong className="ml-1 font-mono text-lg tracking-widest">{createdAccount.pin}</strong><span className="ml-2 text-xs">Copy it now; only its hash is stored, so it cannot be retrieved after refresh.</span></p>
                   <button onClick={() => setCreatedAccount(null)} className="text-sm font-semibold underline">Dismiss</button>
                 </div>
               )}
@@ -645,10 +654,10 @@ function OwnerPortal({
         </main>
       </div>
 
-      <nav aria-label="Administrator navigation" className="fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-border bg-background/95 px-1 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:hidden">
+      <nav aria-label="Administrator navigation" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border bg-background/95 px-1 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:hidden">
         {ownerTabs.map((item) => (
-          <button key={item.id} onClick={() => setTab(item.id)} aria-current={tab === item.id ? "page" : undefined} className={`flex min-w-[4.5rem] flex-1 flex-col items-center gap-1 px-2 py-2 text-[10px] font-semibold ${tab === item.id ? "text-primary" : "text-muted-foreground"}`}>
-            <item.icon className="h-5 w-5" />{item.label}
+          <button key={item.id} onClick={() => setTab(item.id)} aria-current={tab === item.id ? "page" : undefined} className={`flex min-w-0 flex-col items-center justify-center gap-1 px-1 py-2 text-[9px] font-semibold ${tab === item.id ? "text-primary" : "text-muted-foreground"}`}>
+            <item.icon className="h-4 w-4 shrink-0" />{item.label}
           </button>
         ))}
       </nav>
@@ -656,6 +665,13 @@ function OwnerPortal({
       <CreateJobDialog open={jobDialogOpen} onOpenChange={setJobDialogOpen} onCreate={createJob} />
       <CreateInvoiceDialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen} jobs={data.jobs} onCreate={createInvoice} />
       <AssignmentDialog open={Boolean(assignmentJob)} onOpenChange={(open) => { if (!open) setAssignmentJob(null); }} job={assignmentJob} trucks={data.trucks} drivers={data.drivers} jobs={data.jobs} onAssign={assignJob} />
+      <ProjectDetailsDialog
+        job={projectDetailsJob}
+        trucks={data.trucks}
+        drivers={data.drivers}
+        invoices={data.invoices}
+        onOpenChange={(open) => { if (!open) setProjectDetailsJob(null); }}
+      />
       <TruckFormDialog
         open={truckDialogOpen}
         onOpenChange={(open) => {
@@ -688,26 +704,181 @@ function OwnerPortal({
   );
 }
 
+const tablePageSize = 6;
+
+type TableFilterOption = { value: string; label: string };
+
+function useTablePagination<T>(
+  items: T[],
+  getSearchText: (item: T) => string,
+  getFilterValue: (item: T) => string,
+) {
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredItems = items.filter((item) => (
+    (!normalizedSearch || getSearchText(item).toLowerCase().includes(normalizedSearch))
+    && (filter === "all" || getFilterValue(item) === filter)
+  ));
+  const pageCount = Math.max(1, Math.ceil(filteredItems.length / tablePageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visibleItems = filteredItems.slice((currentPage - 1) * tablePageSize, currentPage * tablePageSize);
+
+  useEffect(() => setPage(1), [normalizedSearch, filter]);
+
+  return {
+    search,
+    setSearch,
+    filter,
+    setFilter,
+    page: currentPage,
+    setPage,
+    pageCount,
+    totalCount: filteredItems.length,
+    visibleItems,
+  };
+}
+
+function TableControls({
+  id,
+  search,
+  onSearchChange,
+  searchPlaceholder,
+  filterLabel,
+  filterValue,
+  onFilterChange,
+  filterOptions,
+  page,
+  pageCount,
+  totalCount,
+  onPageChange,
+}: {
+  id: string;
+  search: string;
+  onSearchChange: (value: string) => void;
+  searchPlaceholder: string;
+  filterLabel: string;
+  filterValue: string;
+  onFilterChange: (value: string) => void;
+  filterOptions: TableFilterOption[];
+  page: number;
+  pageCount: number;
+  totalCount: number;
+  onPageChange: (page: number) => void;
+}) {
+  const firstItem = totalCount === 0 ? 0 : (page - 1) * tablePageSize + 1;
+  const lastItem = Math.min(page * tablePageSize, totalCount);
+
+  return (
+    <div className="mb-4 space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_13rem]">
+        <div>
+          <Label htmlFor={`${id}-search`} className="sr-only">Search {filterLabel.toLowerCase()}</Label>
+          <Input id={`${id}-search`} type="search" value={search} onChange={(event) => onSearchChange(event.target.value)} placeholder={searchPlaceholder} />
+        </div>
+        <div>
+          <Label htmlFor={`${id}-filter`} className="sr-only">{filterLabel}</Label>
+          <select id={`${id}-filter`} value={filterValue} onChange={(event) => onFilterChange(event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+            {filterOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">Showing {firstItem}-{lastItem} of {totalCount}</p>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => onPageChange(page - 1)} disabled={page <= 1} className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-40">Previous</button>
+          <span className="whitespace-nowrap text-xs text-muted-foreground">Page {page} of {pageCount}</span>
+          <button type="button" onClick={() => onPageChange(page + 1)} disabled={page >= pageCount} className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-40">Next</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ManagementAccountsTable({ accounts }: { accounts: ManagementAccount[] }) {
+  const table = useTablePagination(
+    accounts,
+    (account) => `${account.name} ${account.email} ${account.phone ?? ""}`,
+    (account) => account.role,
+  );
+
   if (!accounts.length) {
     return <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No accounts have been created yet.</p>;
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[640px] text-left text-sm">
+    <div className="min-w-0">
+      <TableControls
+        id="accounts"
+        search={table.search}
+        onSearchChange={table.setSearch}
+        searchPlaceholder="Search name, email, or phone"
+        filterLabel="Account type"
+        filterValue={table.filter}
+        onFilterChange={table.setFilter}
+        filterOptions={[
+          { value: "all", label: "All account types" },
+          { value: "client", label: "Clients" },
+          { value: "driver", label: "Drivers" },
+          { value: "owner", label: "Administrators" },
+        ]}
+        page={table.page}
+        pageCount={table.pageCount}
+        totalCount={table.totalCount}
+        onPageChange={table.setPage}
+      />
+      {table.totalCount === 0 ? (
+        <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No accounts match your search and filter.</p>
+      ) : (
+      <>
+      <div className="space-y-3 xl:hidden">
+        {table.visibleItems.map((account) => (
+          <article key={account.id} className="space-y-3 rounded-xl border border-border p-4">
+            <div className="flex min-w-0 items-start justify-between gap-3">
+              <h3 className="break-words font-bold text-primary">{account.name}</h3>
+              <span className="shrink-0 rounded-full bg-secondary px-2.5 py-1 text-xs font-semibold capitalize text-primary">
+                {account.role === "owner" ? "Administrator" : account.role}
+              </span>
+            </div>
+            <div className="grid gap-3 text-sm sm:grid-cols-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Email</p>
+                <p className="mt-1 break-all">{account.email || "Not provided"}</p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Phone</p>
+                <p className="mt-1 break-words">{account.phone || "Not provided"}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-secondary/60 px-3 py-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Access PIN</span>
+              <span className="break-all font-mono text-sm font-bold text-primary">{account.pin ?? "Shown at creation only"}</span>
+            </div>
+          </article>
+        ))}
+      </div>
+      <div className="hidden xl:block">
+      <table className="w-full table-fixed text-left text-sm">
         <thead><tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground"><th className="pb-3 pr-4">Name</th><th className="pb-3 pr-4">Role</th><th className="pb-3 pr-4">Contact</th><th className="pb-3">Access PIN</th></tr></thead>
         <tbody>
-          {accounts.map((account) => (
+          {table.visibleItems.map((account) => (
             <tr key={account.id} className="border-b border-border/70 last:border-0">
-              <td className="py-4 pr-4 font-semibold text-primary">{account.name}</td>
+              <td className="break-words py-4 pr-4 font-semibold text-primary">{account.name}</td>
               <td className="py-4 pr-4 capitalize">{account.role === "owner" ? "Administrator" : account.role}</td>
-              <td className="py-4 pr-4">{account.email || account.phone || "Not provided"}</td>
-              <td className="py-4 text-xs text-muted-foreground">{account.pin ?? "Issued once at creation"}</td>
+              <td className="space-y-1 py-4 pr-4">
+                {account.email && <div className="break-all">{account.email}</div>}
+                {account.phone && <div className="text-muted-foreground">{account.phone}</div>}
+                {!account.email && !account.phone && "Not provided"}
+              </td>
+              <td className="break-all py-4 font-mono text-xs text-muted-foreground">{account.pin ?? "Shown at creation only"}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
+      </>
+      )}
     </div>
   );
 }
@@ -771,7 +942,7 @@ function CreateManagementAccountDialog({
   );
 }
 
-function OwnerOverview({ data, onOpenMap, onAssign }: { data: ManagementData; onOpenMap: () => void; onAssign: (job: FleetJob) => void }) {
+function OwnerOverview({ data, onOpenMap, onAssign, onViewProject }: { data: ManagementData; onOpenMap: () => void; onAssign: (job: FleetJob) => void; onViewProject: (job: FleetJob) => void }) {
   const activeJobs = data.jobs.filter((job) => job.status !== "Delivered").length;
   const availableTrucks = data.trucks.filter((truck) => (
     truck.status === "Available" && !data.jobs.some((job) => job.truckId === truck.id && job.status !== "Delivered")
@@ -792,7 +963,7 @@ function OwnerOverview({ data, onOpenMap, onAssign }: { data: ManagementData; on
             <div><h2 className="font-bold text-primary">Recent projects</h2><p className="mt-1 text-sm text-muted-foreground">Assignments and delivery status.</p></div>
             <button onClick={onOpenMap} className="inline-flex items-center gap-1 text-sm font-bold text-primary hover:text-brand-red">View fleet map <ArrowRight className="h-4 w-4" /></button>
           </div>
-          <JobTable jobs={data.jobs.slice(0, 4)} trucks={data.trucks} drivers={data.drivers} onAssign={onAssign} />
+          <JobTable jobs={data.jobs} trucks={data.trucks} drivers={data.drivers} onAssign={onAssign} onView={onViewProject} />
         </section>
         <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
           <div className="mb-4"><h2 className="font-bold text-primary">Fleet availability</h2><p className="mt-1 text-sm text-muted-foreground">Latest reported truck locations.</p></div>
@@ -827,20 +998,97 @@ function StatCard({ label, value, icon: Icon, detail }: { label: string; value: 
   );
 }
 
-function JobTable({ jobs, trucks, drivers, onAssign }: { jobs: FleetJob[]; trucks: FleetTruck[]; drivers: FleetDriver[]; onAssign: (job: FleetJob) => void }) {
+function JobTable({ jobs, trucks, drivers, onAssign, onView }: { jobs: FleetJob[]; trucks: FleetTruck[]; drivers: FleetDriver[]; onAssign: (job: FleetJob) => void; onView: (job: FleetJob) => void }) {
+  const table = useTablePagination(
+    jobs,
+    (job) => {
+      const truck = trucks.find((item) => item.id === job.truckId);
+      const driver = drivers.find((item) => item.id === job.driverId);
+      return `${job.id} ${job.trackingId ?? ""} ${job.clientName} ${job.origin} ${job.destination} ${job.cargo} ${truck?.registration ?? job.truckRegistration ?? ""} ${driver?.name ?? ""}`;
+    },
+    (job) => job.status,
+  );
+
   if (jobs.length === 0) return <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No projects yet. Create one to start assigning work.</p>;
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[720px] text-left text-sm">
+    <div className="min-w-0">
+      <TableControls
+        id="projects"
+        search={table.search}
+        onSearchChange={table.setSearch}
+        searchPlaceholder="Search ID, client, route, truck, or driver"
+        filterLabel="Project status"
+        filterValue={table.filter}
+        onFilterChange={table.setFilter}
+        filterOptions={[
+          { value: "all", label: "All project statuses" },
+          { value: "Booked", label: "Booked" },
+          { value: "At pickup", label: "At pickup" },
+          { value: "In transit", label: "In transit" },
+          { value: "Delivered", label: "Delivered" },
+        ]}
+        page={table.page}
+        pageCount={table.pageCount}
+        totalCount={table.totalCount}
+        onPageChange={table.setPage}
+      />
+      {table.totalCount === 0 ? (
+        <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No projects match your search and filter.</p>
+      ) : (
+      <>
+      <div className="space-y-3 xl:hidden">
+        {table.visibleItems.map((job) => {
+          const truck = trucks.find((item) => item.id === job.truckId);
+          const driver = drivers.find((item) => item.id === job.driverId);
+          return (
+            <article key={job.id} className="space-y-4 rounded-xl border border-border p-4">
+              <div className="flex min-w-0 items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3>
+                    <button type="button" onClick={() => onView(job)} aria-label={`View project ${job.id} details`} className="break-words text-left font-bold text-primary underline-offset-4 hover:underline">
+                      {job.id}
+                    </button>
+                  </h3>
+                  <p className="mt-1 break-all text-xs text-muted-foreground">Tracking: {job.trackingId ?? job.id}</p>
+                  <p className="mt-1 break-words text-sm">{job.clientName}</p>
+                </div>
+                <StatusPill status={job.status} />
+              </div>
+              <div className="space-y-3 text-sm">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Route and cargo</p>
+                  <p className="mt-1 break-words">{job.origin} to {job.destination}</p>
+                  <p className="mt-0.5 break-words text-xs text-muted-foreground">{job.cargo}</p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Truck</p>
+                    <p className="mt-1 break-words">{truck?.registration ?? job.truckRegistration ?? "Not assigned"}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Driver</p>
+                    <p className="mt-1 break-words">{driver?.name ?? "Choose a driver"}</p>
+                  </div>
+                </div>
+              </div>
+              <button onClick={() => onAssign(job)} className="w-full rounded-full border border-border px-3 py-2 text-sm font-bold text-primary hover:border-primary">
+                {truck && driver ? "Reassign truck and driver" : "Assign truck and driver"}
+              </button>
+            </article>
+          );
+        })}
+      </div>
+      <div className="hidden xl:block">
+      <table className="w-full table-fixed text-left text-sm">
         <thead><tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground"><th className="pb-3 pr-4">Project</th><th className="pb-3 pr-4">Route</th><th className="pb-3 pr-4">Truck and driver</th><th className="pb-3 pr-4">Status</th><th className="pb-3">Action</th></tr></thead>
         <tbody>
-          {jobs.map((job) => {
+          {table.visibleItems.map((job) => {
             const truck = trucks.find((item) => item.id === job.truckId);
             const driver = drivers.find((item) => item.id === job.driverId);
             return (
               <tr key={job.id} className="border-b border-border/70 last:border-0">
-                <td className="py-4 pr-4"><p className="font-bold text-primary">{job.id}</p><p className="mt-0.5 text-xs text-muted-foreground">Tracking: {job.trackingId ?? job.id}</p><p className="mt-0.5 text-xs text-muted-foreground">{job.clientName}</p></td>
-                <td className="py-4 pr-4"><p>{job.origin} to {job.destination}</p><p className="mt-0.5 text-xs text-muted-foreground">{job.cargo}</p></td>
+                <td className="break-words py-4 pr-4"><button type="button" onClick={() => onView(job)} aria-label={`View project ${job.id} details`} className="break-all text-left font-bold text-primary underline-offset-4 hover:underline">{job.id}</button><p className="mt-0.5 break-all text-xs text-muted-foreground">Tracking: {job.trackingId ?? job.id}</p><p className="mt-0.5 break-words text-xs text-muted-foreground">{job.clientName}</p></td>
+                <td className="break-words py-4 pr-4"><p>{job.origin} to {job.destination}</p><p className="mt-0.5 break-words text-xs text-muted-foreground">{job.cargo}</p></td>
                 <td className="py-4 pr-4"><p>{truck?.registration ?? job.truckRegistration ?? "Not assigned"}</p><p className="mt-0.5 text-xs text-muted-foreground">{driver?.name ?? "Choose a driver"}</p></td>
                 <td className="py-4 pr-4"><StatusPill status={job.status} /></td>
                 <td className="py-4"><button onClick={() => onAssign(job)} className="rounded-lg border border-border px-3 py-1.5 text-xs font-bold text-primary hover:border-primary">{truck && driver ? "Reassign" : "Assign"}</button></td>
@@ -849,6 +1097,94 @@ function JobTable({ jobs, trucks, drivers, onAssign }: { jobs: FleetJob[]; truck
           })}
         </tbody>
       </table>
+      </div>
+      </>
+      )}
+    </div>
+  );
+}
+
+function ProjectDetailsDialog({ job, trucks, drivers, invoices, onOpenChange }: {
+  job: FleetJob | null;
+  trucks: FleetTruck[];
+  drivers: FleetDriver[];
+  invoices: FleetInvoice[];
+  onOpenChange: (open: boolean) => void;
+}) {
+  if (!job) return null;
+
+  const truck = trucks.find((item) => item.id === job.truckId);
+  const driver = drivers.find((item) => item.id === job.driverId);
+  const projectInvoices = invoices.filter((invoice) => invoice.jobId === job.id);
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <DialogTitle>Project details</DialogTitle>
+              <DialogDescription className="break-all">{job.id}</DialogDescription>
+            </div>
+            <StatusPill status={job.status} />
+          </div>
+        </DialogHeader>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <ProjectDetailItem label="Tracking number"><p className="break-all font-semibold">{job.trackingId ?? job.id}</p></ProjectDetailItem>
+          <ProjectDetailItem label="Customer">
+            <p className="font-semibold">{job.clientName}</p>
+            <p className="mt-1 break-all text-xs text-muted-foreground">{job.clientEmail}</p>
+          </ProjectDetailItem>
+          <ProjectDetailItem label="Cargo"><p>{job.cargo}</p></ProjectDetailItem>
+          <ProjectDetailItem label="Route"><p>{job.origin} to {job.destination}</p></ProjectDetailItem>
+          <ProjectDetailItem label="Planned delivery"><p>{formatDate(job.deliveryDate)}</p></ProjectDetailItem>
+          <ProjectDetailItem label="Truck">
+            {truck ? (
+              <>
+                <p className="font-semibold">{truck.registration} · {truck.model}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{truck.locationName}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">Last check-in: {truck.lastCheckIn}</p>
+              </>
+            ) : <p>{job.truckRegistration ?? "Not assigned"}</p>}
+          </ProjectDetailItem>
+          <ProjectDetailItem label="Driver">
+            {driver ? (
+              <>
+                <p className="font-semibold">{driver.name}</p>
+                <p className="mt-1 break-all text-xs text-muted-foreground">{driver.email}</p>
+                {driver.phone && <p className="mt-0.5 text-xs text-muted-foreground">{driver.phone}</p>}
+              </>
+            ) : <p>{job.driverId ? "Assigned driver details unavailable" : "Not assigned"}</p>}
+          </ProjectDetailItem>
+        </div>
+        <section className="space-y-3">
+          <h3 className="text-sm font-bold text-primary">Related invoices</h3>
+          {projectInvoices.length ? projectInvoices.map((invoice) => (
+            <article key={invoice.id} className="space-y-3 rounded-xl border border-border p-3">
+              <div className="flex min-w-0 items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="break-words font-semibold text-primary">{invoice.id}</p>
+                  <p className="mt-1 break-words text-sm">{invoice.description}</p>
+                </div>
+                <StatusPill status={invoice.status} />
+              </div>
+              <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <p>{formatMoney(invoice.amount, invoice.currency)}</p>
+                <p>Due {formatDate(invoice.dueDate)}</p>
+              </div>
+            </article>
+          )) : <p className="rounded-xl bg-secondary/60 p-4 text-sm text-muted-foreground">No invoices are linked to this project.</p>}
+        </section>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ProjectDetailItem({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0 rounded-xl bg-secondary/60 p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
+      <div className="mt-1 break-words text-sm text-primary">{children}</div>
     </div>
   );
 }
@@ -860,22 +1196,96 @@ function TruckManagementTable({ trucks, drivers, jobs, onEdit, onRemove }: {
   onEdit: (truck: FleetTruck) => void;
   onRemove: (truck: FleetTruck) => void;
 }) {
+  const table = useTablePagination(
+    trucks,
+    (truck) => {
+      const driver = drivers.find((item) => item.id === truck.driverId);
+      const activeJob = jobs.find((job) => job.truckId === truck.id && job.status !== "Delivered");
+      return `${truck.registration} ${truck.model} ${truck.locationName} ${truck.lastCheckIn} ${driver?.name ?? ""} ${activeJob?.id ?? ""}`;
+    },
+    (truck) => getTruckStatus(truck, jobs),
+  );
+
   if (trucks.length === 0) {
     return <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No trucks in your fleet yet. Add one to get started.</p>;
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[720px] text-left text-sm">
+    <div className="min-w-0">
+      <TableControls
+        id="trucks"
+        search={table.search}
+        onSearchChange={table.setSearch}
+        searchPlaceholder="Search registration, vehicle, driver, or location"
+        filterLabel="Truck status"
+        filterValue={table.filter}
+        onFilterChange={table.setFilter}
+        filterOptions={[
+          { value: "all", label: "All truck statuses" },
+          { value: "Available", label: "Available" },
+          { value: "On job", label: "On job" },
+          { value: "Maintenance", label: "Maintenance" },
+        ]}
+        page={table.page}
+        pageCount={table.pageCount}
+        totalCount={table.totalCount}
+        onPageChange={table.setPage}
+      />
+      {table.totalCount === 0 ? (
+        <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No trucks match your search and filter.</p>
+      ) : (
+      <>
+      <div className="space-y-3 xl:hidden">
+        {table.visibleItems.map((truck) => {
+          const driver = drivers.find((item) => item.id === truck.driverId);
+          const activeJob = jobs.find((job) => job.truckId === truck.id && job.status !== "Delivered");
+          return (
+            <article key={truck.id} className="space-y-4 rounded-xl border border-border p-4">
+              <div className="flex min-w-0 items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="break-words font-bold text-primary">{truck.registration}</h3>
+                  <p className="mt-1 break-words text-sm">{truck.model}</p>
+                </div>
+                <StatusPill status={getTruckStatus(truck, jobs)} />
+              </div>
+              <div className="grid gap-3 text-sm sm:grid-cols-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Driver</p>
+                  <p className="mt-1 break-words">{driver?.name ?? "No driver assigned"}</p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Active project</p>
+                  <p className="mt-1 break-words">{activeJob ? activeJob.id : "No active project"}</p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Last location</p>
+                  <p className="mt-1 break-words">{truck.locationName}</p>
+                  <p className="mt-0.5 break-words text-xs text-muted-foreground">{truck.lastCheckIn}</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button onClick={() => onEdit(truck)} className="inline-flex items-center justify-center gap-1 rounded-full border border-border px-2.5 py-2 text-xs font-bold text-primary hover:border-primary" aria-label={`Edit ${truck.registration}`}>
+                  <Pencil className="h-3.5 w-3.5" /> Edit
+                </button>
+                <button onClick={() => onRemove(truck)} disabled={Boolean(activeJob)} title={activeJob ? "Reassign or complete the active project before removing this truck." : `Remove ${truck.registration}`} className="inline-flex items-center justify-center gap-1 rounded-full border border-border px-2.5 py-2 text-xs font-bold text-destructive hover:border-destructive disabled:cursor-not-allowed disabled:opacity-40" aria-label={`Remove ${truck.registration}`}>
+                  <Trash2 className="h-3.5 w-3.5" /> Remove
+                </button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      <div className="hidden xl:block">
+      <table className="w-full table-fixed text-left text-sm">
         <thead><tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground"><th className="pb-3 pr-4">Registration</th><th className="pb-3 pr-4">Vehicle</th><th className="pb-3 pr-4">Status</th><th className="pb-3 pr-4">Driver / project</th><th className="pb-3">Actions</th></tr></thead>
         <tbody>
-          {trucks.map((truck) => {
+          {table.visibleItems.map((truck) => {
             const driver = drivers.find((item) => item.id === truck.driverId);
             const activeJob = jobs.find((job) => job.truckId === truck.id && job.status !== "Delivered");
             return (
               <tr key={truck.id} className="border-b border-border/70 last:border-0">
-                <td className="py-4 pr-4"><p className="font-bold text-primary">{truck.registration}</p><p className="mt-0.5 text-xs text-muted-foreground">{truck.locationName} · {truck.lastCheckIn}</p></td>
-                <td className="py-4 pr-4">{truck.model}</td>
+                <td className="break-words py-4 pr-4"><p className="font-bold text-primary">{truck.registration}</p><p className="mt-0.5 break-words text-xs text-muted-foreground">{truck.locationName} · {truck.lastCheckIn}</p></td>
+                <td className="break-words py-4 pr-4">{truck.model}</td>
                 <td className="py-4 pr-4"><StatusPill status={getTruckStatus(truck, jobs)} /></td>
                 <td className="py-4 pr-4"><p>{driver?.name ?? "No driver assigned"}</p><p className="mt-0.5 text-xs text-muted-foreground">{activeJob ? `Project ${activeJob.id}` : "No active project"}</p></td>
                 <td className="py-4">
@@ -889,6 +1299,9 @@ function TruckManagementTable({ trucks, drivers, jobs, onEdit, onRemove }: {
           })}
         </tbody>
       </table>
+      </div>
+      </>
+      )}
     </div>
   );
 }
@@ -956,24 +1369,43 @@ function FleetMap({ trucks, selectedTruckId, onSelect }: { trucks: FleetTruck[];
   const mapContainer = useRef<HTMLDivElement>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<mapboxgl.Marker[]>([]);
+  const [mapLoaded, setMapLoaded] = useState(false);
+  const [mapError, setMapError] = useState("");
   const token = import.meta.env["VITE_MAPBOX_ACCESS_TOKEN"]?.trim();
 
   useEffect(() => {
     if (!token || !mapContainer.current) return;
+    setMapLoaded(false);
+    setMapError("");
     mapboxgl.accessToken = token;
-    const map = new mapboxgl.Map({
-      container: mapContainer.current,
-      style: "mapbox://styles/mapbox/light-v11",
-      center: [31.0522, -17.8292],
-      zoom: 5.2,
-    });
+    let map: mapboxgl.Map;
+    try {
+      map = new mapboxgl.Map({
+        container: mapContainer.current,
+        style: "mapbox://styles/mapbox/light-v11",
+        center: [31.0522, -17.8292],
+        zoom: 5.2,
+      });
+    } catch (error) {
+      const message = getSafeMapErrorMessage(error, token);
+      setMapError(message);
+      toast.error(`Mapbox could not load: ${message}`);
+      return;
+    }
     map.addControl(new mapboxgl.NavigationControl(), "top-right");
     mapRef.current = map;
     let reportedMapError = false;
-    map.on("error", () => {
+    map.once("load", () => {
+      map.resize();
+      setMapLoaded(true);
+      setMapError("");
+    });
+    map.on("error", (event) => {
       if (reportedMapError) return;
       reportedMapError = true;
-      toast.error("Mapbox could not load. Check the public access token and network connection.");
+      const safeMessage = getSafeMapErrorMessage(event.error, token);
+      setMapError(safeMessage);
+      toast.error(`Mapbox could not load: ${safeMessage}`);
     });
     return () => {
       markersRef.current.forEach((marker) => marker.remove());
@@ -1026,9 +1458,23 @@ function FleetMap({ trucks, selectedTruckId, onSelect }: { trucks: FleetTruck[];
       <div className="absolute left-4 top-4 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
         <p className="font-bold text-primary">Live fleet map</p>
         <p className="mt-1 text-xs text-muted-foreground">{trucks.length} vehicles · {trucks.filter((truck) => truck.latitude !== null && truck.longitude !== null).length} reporting locations</p>
+        {token && (
+          <div className={`mt-2 text-xs ${mapError ? "text-destructive" : "text-muted-foreground"}`}>
+            <p role={mapError ? "alert" : "status"}>{mapError ? `Mapbox error: ${mapError}` : mapLoaded ? "Map loaded." : "Loading map…"}</p>
+            {mapError && <p className="mt-1 max-w-xs">Check token permissions or URL restrictions, network access, and browser WebGL support.</p>}
+          </div>
+        )}
       </div>
     </section>
   );
+}
+
+function getSafeMapErrorMessage(error: unknown, token: string) {
+  const message = error instanceof Error ? error.message : "Mapbox returned an unknown error.";
+  return message
+    .replace(token, "[redacted]")
+    .replace(/access_token=[^\s&]+/gi, "access_token=[redacted]")
+    .slice(0, 200);
 }
 
 function TruckList({ trucks, drivers, jobs, selectedTruckId, onSelect }: { trucks: FleetTruck[]; drivers: FleetDriver[]; jobs: FleetJob[]; selectedTruckId: string | null; onSelect: (id: string) => void }) {
@@ -1042,7 +1488,7 @@ function TruckList({ trucks, drivers, jobs, selectedTruckId, onSelect }: { truck
         {trucks.map((truck) => {
           const driver = drivers.find((item) => item.id === truck.driverId);
           return (
-            <button key={truck.id} onClick={() => onSelect(truck.id)} className={`w-full rounded-xl border p-3 text-left transition-colors ${selectedTruckId === truck.id ? "border-primary bg-secondary/70" : "border-border hover:bg-secondary/50"}`}>
+            <button key={truck.id} onClick={() => onSelect(truck.id)} className={`w-full rounded-xl p-3 text-left transition-colors ${selectedTruckId === truck.id ? "bg-secondary/70 ring-1 ring-primary/40" : "hover:bg-secondary/50"}`}>
               <span className="flex items-center justify-between gap-2"><span className="font-bold text-primary">{truck.registration}</span><StatusPill status={getTruckStatus(truck, jobs)} /></span>
               <span className="mt-1 block text-xs text-muted-foreground">{truck.model} · {truck.locationName}</span>
               <span className="mt-1 block text-xs text-muted-foreground">{driver?.name ?? "No driver assigned"}</span>
@@ -1193,17 +1639,73 @@ function FormField({ id, label, children }: { id: string; label: string; childre
 }
 
 function InvoiceTable({ invoices, onPrint }: { invoices: FleetInvoice[]; onPrint: (invoice: FleetInvoice) => void }) {
+  const table = useTablePagination(
+    invoices,
+    (invoice) => `${invoice.id} ${invoice.clientName} ${invoice.jobId} ${formatMoney(invoice.amount, invoice.currency)}`,
+    (invoice) => invoice.status,
+  );
+
   if (invoices.length === 0) return <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No invoices yet.</p>;
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[640px] text-left text-sm">
+    <div className="min-w-0">
+      <TableControls
+        id="invoices"
+        search={table.search}
+        onSearchChange={table.setSearch}
+        searchPlaceholder="Search invoice, client, project, or amount"
+        filterLabel="Invoice status"
+        filterValue={table.filter}
+        onFilterChange={table.setFilter}
+        filterOptions={[
+          { value: "all", label: "All invoice statuses" },
+          { value: "Draft", label: "Draft" },
+          { value: "Sent", label: "Sent" },
+          { value: "Paid", label: "Paid" },
+        ]}
+        page={table.page}
+        pageCount={table.pageCount}
+        totalCount={table.totalCount}
+        onPageChange={table.setPage}
+      />
+      {table.totalCount === 0 ? (
+        <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No invoices match your search and filter.</p>
+      ) : (
+      <>
+      <div className="space-y-3 xl:hidden">
+        {table.visibleItems.map((invoice) => (
+          <article key={invoice.id} className="space-y-4 rounded-xl border border-border p-4">
+            <div className="flex min-w-0 items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="break-words font-bold text-primary">{invoice.id}</h3>
+                <p className="mt-1 break-words text-sm">{invoice.clientName}</p>
+              </div>
+              <StatusPill status={invoice.status} />
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Project</p>
+                <p className="mt-1 break-words">{invoice.jobId}</p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Amount</p>
+                <p className="mt-1 break-words font-semibold">{formatMoney(invoice.amount, invoice.currency)}</p>
+              </div>
+            </div>
+            <button onClick={() => onPrint(invoice)} className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border px-3 py-2 text-sm font-bold text-primary hover:border-primary">
+              <Download className="h-3.5 w-3.5" /> Save PDF
+            </button>
+          </article>
+        ))}
+      </div>
+      <div className="hidden xl:block">
+      <table className="w-full table-fixed text-left text-sm">
         <thead><tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground"><th className="pb-3 pr-4">Invoice</th><th className="pb-3 pr-4">Client</th><th className="pb-3 pr-4">Project</th><th className="pb-3 pr-4">Amount</th><th className="pb-3 pr-4">Status</th><th className="pb-3">Document</th></tr></thead>
         <tbody>
-          {invoices.map((invoice) => (
+          {table.visibleItems.map((invoice) => (
             <tr key={invoice.id} className="border-b border-border/70 last:border-0">
-              <td className="py-4 pr-4 font-bold text-primary">{invoice.id}</td>
-              <td className="py-4 pr-4">{invoice.clientName}</td>
-              <td className="py-4 pr-4">{invoice.jobId}</td>
+              <td className="break-all py-4 pr-4 font-bold text-primary">{invoice.id}</td>
+              <td className="break-words py-4 pr-4">{invoice.clientName}</td>
+              <td className="break-all py-4 pr-4">{invoice.jobId}</td>
               <td className="py-4 pr-4 font-semibold">{formatMoney(invoice.amount, invoice.currency)}</td>
               <td className="py-4 pr-4"><StatusPill status={invoice.status} /></td>
               <td className="py-4"><button onClick={() => onPrint(invoice)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-bold text-primary hover:border-primary"><Download className="h-3.5 w-3.5" /> Save PDF</button></td>
@@ -1211,6 +1713,9 @@ function InvoiceTable({ invoices, onPrint }: { invoices: FleetInvoice[]; onPrint
           ))}
         </tbody>
       </table>
+      </div>
+      </>
+      )}
     </div>
   );
 }

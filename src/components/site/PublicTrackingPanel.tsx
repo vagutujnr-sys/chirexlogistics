@@ -61,7 +61,7 @@ export function PublicTrackingPanel({ initialTrackingId = "" }: { initialTrackin
           autoComplete="off"
           className="min-w-0 flex-1 bg-transparent px-4 py-2 text-sm outline-hidden"
           onChange={(event) => setTrackingId(event.target.value)}
-          placeholder="Enter your tracking number"
+          placeholder="CHX-123456"
           value={trackingId}
         />
         <button
@@ -103,27 +103,7 @@ export function PublicTrackingPanel({ initialTrackingId = "" }: { initialTrackin
             </span>
           </div>
 
-          <div className="mt-5 grid gap-3 text-sm sm:grid-cols-3">
-            <div>
-              <p className="text-xs font-semibold uppercase text-muted-foreground">Cargo</p>
-              <p className="mt-1 font-semibold text-primary">{shipment.cargo}</p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase text-muted-foreground">From</p>
-              <p className="mt-1 font-semibold text-primary">{shipment.origin}</p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase text-muted-foreground">To</p>
-              <p className="mt-1 font-semibold text-primary">{shipment.destination}</p>
-            </div>
-          </div>
-          {shipment.deliveryDate && (
-            <p className="mt-4 text-sm text-muted-foreground">
-              Planned delivery: {new Date(`${shipment.deliveryDate}T00:00:00`).toLocaleDateString()}
-            </p>
-          )}
-
-          <ol aria-label="Delivery progress" className="mt-7 grid gap-3 sm:grid-cols-4">
+          <ol aria-label="Delivery progress" className="mt-5 grid gap-3 sm:grid-cols-4">
             {trackingSteps.map((step, index) => {
               const complete = index <= activeStep;
               return (

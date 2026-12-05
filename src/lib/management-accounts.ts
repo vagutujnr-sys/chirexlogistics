@@ -75,18 +75,10 @@ export async function lookupPublicTracking(trackingId: string) {
     !shipment
     || typeof shipment !== "object"
     || !("trackingId" in shipment)
-    || !("cargo" in shipment)
-    || !("origin" in shipment)
-    || !("destination" in shipment)
     || !("status" in shipment)
-    || !("deliveryDate" in shipment)
     || typeof shipment.trackingId !== "string"
-    || typeof shipment.cargo !== "string"
-    || typeof shipment.origin !== "string"
-    || typeof shipment.destination !== "string"
     || typeof shipment.status !== "string"
     || !["Booked", "At pickup", "In transit", "Delivered"].includes(shipment.status)
-    || typeof shipment.deliveryDate !== "string"
   ) {
     throw new Error("The tracking service returned an invalid shipment.");
   }

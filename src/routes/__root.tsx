@@ -122,13 +122,15 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
-  const isManagementRoute = useRouterState({ select: (router) => router.location.pathname === "/management" });
+  const isStandaloneRoute = useRouterState({
+    select: (router) => router.location.pathname === "/management" || router.location.pathname === "/app",
+  });
 
   return (
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <div className="flex min-h-screen flex-col">
-        {!isManagementRoute && (
+        {!isStandaloneRoute && (
           <div className="relative z-40">
             <TopBar />
             <Header />
@@ -137,9 +139,9 @@ function RootComponent() {
         <main className="flex-1">
           <Outlet />
         </main>
-        {!isManagementRoute && <Footer />}
+        {!isStandaloneRoute && <Footer />}
       </div>
-      {!isManagementRoute && <TawkWidget />}
+      {!isStandaloneRoute && <TawkWidget />}
       <Toaster />
     </QueryClientProvider>
   );

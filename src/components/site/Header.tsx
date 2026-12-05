@@ -104,7 +104,7 @@ export function Header() {
               className="block border-b border-primary-foreground/10 px-5 py-3 font-display text-sm font-bold uppercase text-primary-foreground"
               activeProps={{ className: "bg-brand-red" }}>{n.label}</Link>
           ))}
-          <Link to="/management" onClick={() => setOpen(false)}
+          <Link to="/app" onClick={() => setOpen(false)}
             className="flex w-full items-center gap-2 border-t border-primary-foreground/10 px-5 py-3 font-display text-sm font-bold uppercase text-primary-foreground">
             <UserRound className="h-4 w-4" />
             <span className="min-w-0 flex-1 truncate">{account?.name ?? "Account Access"}</span>
