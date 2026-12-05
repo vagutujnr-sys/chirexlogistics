@@ -35,6 +35,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { toast } from "sonner";
+import { activateNotificationSound, playNotificationSound } from "@/lib/notification-sound";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -75,10 +76,15 @@ import {
   type InvoiceStatus,
   type JobStatus,
   type ManagementRole,
+  type ManagementPermission,
   type ManagementData,
+  type ManagementAuditEvent,
   type ManagementUser,
   type PortalNotification,
   type TruckStatus,
+  canManageAdminAccount,
+  hasManagementPermission,
+  managementPermissionOptions,
   toManagementUser,
 } from "@/lib/management-types";
 
@@ -123,7 +129,7 @@ function useManagementWorkspace(user: ManagementUser | null) {
     setLoaded(false);
     setLoadError("");
     const dataRequest = callPortal<ManagementData>("load_data");
-    const accountRequest = user.role === "owner"
+    const accountRequest = user.role === "owner" && hasManagementPermission(user, "accounts")
       ? callPortal<ManagementAccount[]>("list_accounts")
       : Promise.resolve([]);
     void Promise.all([dataRequest, accountRequest])
@@ -154,11 +160,13 @@ function useManagementWorkspace(user: ManagementUser | null) {
         try {
           const [latestData, latestAccounts] = await Promise.all([
             callPortal<ManagementData>("load_data"),
-            user.role === "owner" ? callPortal<ManagementAccount[]>("list_accounts") : Promise.resolve([]),
+            user.role === "owner" && hasManagementPermission(user, "accounts")
+              ? callPortal<ManagementAccount[]>("list_accounts")
+              : Promise.resolve([]),
           ]);
           if (cancelled || revision !== saveRevisionRef.current) return;
           replaceData(latestData);
-          if (user.role === "owner") setAccounts(latestAccounts);
+          if (user.role === "owner" && hasManagementPermission(user, "accounts")) setAccounts(latestAccounts);
         } catch (error) {
           if (!cancelled) toast.error(error instanceof Error ? error.message : "The latest portal updates could not be loaded.");
         }
@@ -198,6 +206,22 @@ function Management() {
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const { data, accounts, loaded: workspaceLoaded, loadError, updateData, replaceData, setAccounts } = useManagementWorkspace(user);
   const [printingInvoice, setPrintingInvoice] = useState<FleetInvoice | null>(null);
+
+  useEffect(() => {
+    const unlockSound = () => {
+      document.removeEventListener("pointerdown", unlockSound);
+      document.removeEventListener("keydown", unlockSound);
+      void activateNotificationSound().catch(() => {
+        toast.error("Notification sound could not be enabled. Check your browser audio settings.");
+      });
+    };
+    document.addEventListener("pointerdown", unlockSound);
+    document.addEventListener("keydown", unlockSound);
+    return () => {
+      document.removeEventListener("pointerdown", unlockSound);
+      document.removeEventListener("keydown", unlockSound);
+    };
+  }, []);
 
   useEffect(() => {
     if (!readManagementSession()) {
@@ -245,9 +269,9 @@ function Management() {
     setUser(null);
   }
 
-  async function createAccount(values: { name: string; email: string; phone: string; role: ManagementRole }) {
-    if (user?.role !== "owner") {
-      toast.error("Only administrators can create accounts.");
+  async function createAccount(values: { name: string; email: string; phone: string; role: ManagementRole; permissions?: ManagementPermission[] }) {
+    if (user?.role !== "owner" || !hasManagementPermission(user, "accounts")) {
+      toast.error("You do not have permission to create accounts.");
       return null;
     }
     const name = values.name.trim();
@@ -267,6 +291,7 @@ function Management() {
         email,
         phone: values.phone.trim(),
         role: values.role,
+        permissions: values.permissions ?? [],
       });
       setAccounts((current) => [...current, account]);
       const driverId = account.driverId;
@@ -284,8 +309,8 @@ function Management() {
   }
 
   async function resetAccountPin(accountId: string) {
-    if (user?.role !== "owner") {
-      toast.error("Only administrators can reset account PINs.");
+    if (user?.role !== "owner" || !hasManagementPermission(user, "accounts")) {
+      toast.error("You do not have permission to reset account PINs.");
       return null;
     }
     try {
@@ -299,9 +324,28 @@ function Management() {
     }
   }
 
+  async function updateAdminPermissions(accountId: string, permissions: ManagementPermission[]) {
+    if (user?.role !== "owner" || !hasManagementPermission(user, "accounts")) {
+      toast.error("You do not have permission to change administrator access.");
+      return null;
+    }
+    try {
+      const { account } = await callPortal<{ account: ManagementAccount }>("update_admin_permissions", {
+        id: accountId,
+        permissions,
+      });
+      setAccounts((current) => current.map((item) => item.id === account.id ? { ...item, ...account } : item));
+      toast.success(`${account.name}'s administrator access was updated.`);
+      return account;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Administrator access could not be updated.");
+      return null;
+    }
+  }
+
   async function deleteAccount(account: ManagementAccount) {
-    if (user?.role !== "owner") {
-      toast.error("Only administrators can delete accounts.");
+    if (user?.role !== "owner" || !hasManagementPermission(user, "accounts")) {
+      toast.error("You do not have permission to delete accounts.");
       return false;
     }
     try {
@@ -327,6 +371,7 @@ function Management() {
             onLogout={logout}
             onPrintInvoice={printInvoice}
             onCreateAccount={createAccount}
+            onUpdateAdminPermissions={updateAdminPermissions}
             onResetPin={resetAccountPin}
             onDeleteAccount={deleteAccount}
           />
@@ -390,6 +435,22 @@ const ownerTabs: { id: OwnerTab; label: string; icon: typeof LayoutDashboard }[]
   { id: "support", label: "Tawk inbox", icon: MessageCircle },
 ];
 
+function getOwnerTabsForUser(user: ManagementUser) {
+  const requiredPermission: Partial<Record<OwnerTab, ManagementPermission>> = {
+    trucks: "fleet",
+    map: "fleet",
+    jobs: "projects",
+    invoices: "invoices",
+    accounts: "accounts",
+    support: "support",
+  };
+  return ownerTabs.filter((tab) => (
+    tab.id === "overview"
+    || !requiredPermission[tab.id]
+    || hasManagementPermission(user, requiredPermission[tab.id]!)
+  ));
+}
+
 function NotificationCenter({ accountId }: { accountId: string }) {
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
   const [loading, setLoading] = useState(true);
@@ -406,9 +467,9 @@ function NotificationCenter({ accountId }: { accountId: string }) {
         const latest = await callPortal<PortalNotification[]>("list_notifications");
         if (cancelled) return;
         if (initialized) {
-          latest
-            .filter((notification) => !notification.readAt && !knownIds.has(notification.id))
-            .forEach((notification) => toast.info(notification.title, { description: notification.body }));
+          const newNotifications = latest.filter((notification) => !notification.readAt && !knownIds.has(notification.id));
+          newNotifications.forEach((notification) => toast.info(notification.title, { description: notification.body }));
+          if (newNotifications.length > 0) playNotificationSound();
         }
         latest.forEach((notification) => knownIds.add(notification.id));
         initialized = true;
@@ -455,7 +516,7 @@ function NotificationCenter({ accountId }: { accountId: string }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`} className="relative grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-secondary hover:text-primary">
+        <button type="button" aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`} className="relative grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-secondary hover:text-primary">
           <Bell className="h-4 w-4" />
           {unreadCount > 0 && <span className="absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full bg-brand-red px-1 text-[10px] font-bold text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>}
         </button>
@@ -511,6 +572,7 @@ function OwnerPortal({
   onLogout,
   onPrintInvoice,
   onCreateAccount,
+  onUpdateAdminPermissions,
   onResetPin,
   onDeleteAccount,
 }: {
@@ -520,7 +582,8 @@ function OwnerPortal({
   setData: UpdateManagementData;
   onLogout: () => void;
   onPrintInvoice: (invoice: FleetInvoice) => void;
-  onCreateAccount: (values: { name: string; email: string; phone: string; role: ManagementRole }) => Promise<ManagementAccount | null>;
+  onCreateAccount: (values: { name: string; email: string; phone: string; role: ManagementRole; permissions?: ManagementPermission[] }) => Promise<ManagementAccount | null>;
+  onUpdateAdminPermissions: (accountId: string, permissions: ManagementPermission[]) => Promise<ManagementAccount | null>;
   onResetPin: (accountId: string) => Promise<ManagementAccount | null>;
   onDeleteAccount: (account: ManagementAccount) => Promise<boolean>;
 }) {
@@ -538,8 +601,10 @@ function OwnerPortal({
   const [projectDetailsJob, setProjectDetailsJob] = useState<FleetJob | null>(null);
   const [selectedTruckId, setSelectedTruckId] = useState<string | null>(null);
   const selectTruck = useCallback((truckId: string) => setSelectedTruckId(truckId), []);
+  const visibleTabs = getOwnerTabsForUser(user);
+  const quickTabs = visibleTabs.filter((item) => item.id === "overview" || item.id === "jobs" || item.id === "trucks");
 
-  async function addAccount(values: { name: string; email: string; phone: string; role: ManagementRole }) {
+  async function addAccount(values: { name: string; email: string; phone: string; role: ManagementRole; permissions?: ManagementPermission[] }) {
     const account = await onCreateAccount(values);
     if (account) {
       setCreatedAccount(account);
@@ -788,7 +853,7 @@ function OwnerPortal({
             <button onClick={onLogout} aria-label="Sign out" className="rounded-lg border border-border p-2 text-muted-foreground hover:bg-secondary md:hidden"><LogOut className="h-4 w-4" /></button>
           </div>
           <nav className="mt-5 hidden gap-2 md:grid md:grid-cols-1">
-            {ownerTabs.map((item) => (
+            {visibleTabs.map((item) => (
               <button key={item.id} onClick={() => setTab(item.id)} className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-semibold transition-colors ${tab === item.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary hover:text-primary"}`}>
                 <item.icon className="h-4 w-4" />{item.label}
               </button>
@@ -818,7 +883,17 @@ function OwnerPortal({
 
           <div className={tab === "map" || tab === "support" ? "relative flex min-h-[calc(100svh-10rem)] min-w-0 flex-1 overflow-hidden md:min-h-0" : "min-h-0 min-w-0 flex-1 overflow-x-clip p-4 md:overflow-y-auto md:p-8"}>
           {tab === "overview" && (
-            <OwnerOverview data={data} onOpenMap={() => setTab("map")} onAssign={setAssignmentJob} onViewProject={setProjectDetailsJob} onDeleteProject={setJobToDelete} onStatusChange={updateJobStatus} />
+            <OwnerOverview
+              data={data}
+              canManageFleet={hasManagementPermission(user, "fleet")}
+              canManageProjects={hasManagementPermission(user, "projects")}
+              canManageInvoices={hasManagementPermission(user, "invoices")}
+              onOpenMap={() => setTab("map")}
+              onAssign={setAssignmentJob}
+              onViewProject={setProjectDetailsJob}
+              onDeleteProject={setJobToDelete}
+              onStatusChange={updateJobStatus}
+            />
           )}
           {tab === "trucks" && (
             <section id="client-deliveries" className="scroll-mt-24 rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
@@ -837,7 +912,7 @@ function OwnerPortal({
           )}
           {tab === "map" && (
             <>
-              <FleetMap trucks={data.trucks} selectedTruckId={selectedTruckId} onSelect={selectTruck} />
+              <FleetMap trucks={data.trucks} drivers={data.drivers} selectedTruckId={selectedTruckId} onSelect={selectTruck} />
               <TruckList trucks={data.trucks} drivers={data.drivers} jobs={data.jobs} selectedTruckId={selectedTruckId} onSelect={selectTruck} />
             </>
           )}
@@ -878,10 +953,13 @@ function OwnerPortal({
               )}
               <ManagementAccountsTable
                 accounts={accounts}
+                currentUser={user}
                 currentAccountId={user.accountId ?? ""}
                 onResetPin={onResetPin}
+                onUpdateAdminPermissions={onUpdateAdminPermissions}
                 onDeleteAccount={onDeleteAccount}
               />
+              <ManagementAuditLog />
             </section>
           )}
           {tab === "support" && (
@@ -897,12 +975,8 @@ function OwnerPortal({
         </main>
       </div>
 
-      <nav aria-label="Administrator navigation" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border bg-background/95 px-1 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:hidden">
-        {([
-          { id: "overview", label: "Overview", icon: LayoutDashboard },
-          { id: "jobs", label: "Projects", icon: ListChecks },
-          { id: "trucks", label: "Fleet", icon: Truck },
-        ] as const).map((item) => (
+      <nav aria-label="Administrator navigation" className="fixed inset-x-0 bottom-0 z-40 flex justify-around border-t border-border bg-background/95 px-1 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:hidden">
+        {quickTabs.map((item) => (
           <button key={item.id} onClick={() => setTab(item.id)} aria-current={tab === item.id ? "page" : undefined} className={`flex min-w-0 flex-col items-center justify-center gap-1 px-1 py-2 text-[10px] font-semibold ${tab === item.id || (item.id === "trucks" && tab === "map") ? "text-primary" : "text-muted-foreground"}`}>
             <item.icon className="h-4 w-4 shrink-0" />{item.label}
           </button>
@@ -920,7 +994,7 @@ function OwnerPortal({
             <SheetDescription>Choose an area to manage.</SheetDescription>
           </SheetHeader>
           <nav aria-label="All administrator areas" className="grid gap-2">
-            {ownerTabs.map((item) => (
+            {visibleTabs.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -997,7 +1071,7 @@ function OwnerPortal({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <CreateManagementAccountDialog open={accountDialogOpen} onOpenChange={setAccountDialogOpen} onCreate={addAccount} />
+      <CreateManagementAccountDialog open={accountDialogOpen} onOpenChange={setAccountDialogOpen} actor={user} onCreate={addAccount} />
     </div>
   );
 }
@@ -1096,22 +1170,27 @@ function TableControls({
 
 function ManagementAccountsTable({
   accounts,
+  currentUser,
   currentAccountId,
   onResetPin,
+  onUpdateAdminPermissions,
   onDeleteAccount,
 }: {
   accounts: ManagementAccount[];
+  currentUser: ManagementUser;
   currentAccountId: string;
   onResetPin: (accountId: string) => Promise<ManagementAccount | null>;
+  onUpdateAdminPermissions: (accountId: string, permissions: ManagementPermission[]) => Promise<ManagementAccount | null>;
   onDeleteAccount: (account: ManagementAccount) => Promise<boolean>;
 }) {
   const table = useTablePagination(
     accounts,
-    (account) => `${account.name} ${account.email} ${account.phone ?? ""}`,
+    (account) => `${account.name} ${account.email} ${account.phone ?? ""} ${account.role} ${account.permissions.join(" ")}`,
     (account) => account.role,
   );
   const [workingAccountId, setWorkingAccountId] = useState<string | null>(null);
   const [accountToDelete, setAccountToDelete] = useState<ManagementAccount | null>(null);
+  const [accountToEdit, setAccountToEdit] = useState<ManagementAccount | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   async function resetPin(account: ManagementAccount) {
@@ -1126,22 +1205,45 @@ function ManagementAccountsTable({
   }
 
   function accountActions(account: ManagementAccount) {
+    const canManageAccount = canManageAdminAccount(currentUser, account);
+    const canDeleteAccount = canManageAccount && !account.isSuperAdmin && account.id !== currentAccountId;
     return (
       <div className="flex flex-wrap gap-2">
+        {account.role === "owner" && !account.isSuperAdmin && account.id !== currentAccountId && canManageAccount && (
+          <button
+            type="button"
+            onClick={() => setAccountToEdit(account)}
+            aria-label={`Edit permissions for ${account.name}`}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border px-2.5 py-2 text-xs font-semibold text-primary hover:border-primary"
+          >
+            <KeyRound className="h-3.5 w-3.5" />Permissions
+          </button>
+        )}
         <button
           type="button"
           onClick={() => { void resetPin(account); }}
-          disabled={workingAccountId === account.id}
+          disabled={workingAccountId === account.id || !canManageAccount}
           aria-label={`${account.pin ? "Regenerate" : "Generate"} PIN for ${account.name}`}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border px-2.5 py-2 text-xs font-semibold text-primary hover:border-primary disabled:opacity-50"
+          title={!canManageAccount
+            ? account.isSuperAdmin
+              ? "Only the super administrator can reset this PIN."
+              : "This administrator has permissions outside your access."
+            : undefined}
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border px-2.5 py-2 text-xs font-semibold text-primary hover:border-primary disabled:cursor-not-allowed disabled:opacity-50"
         >
           <KeyRound className="h-3.5 w-3.5" />{workingAccountId === account.id ? "Generating…" : account.pin ? "Regenerate PIN" : "Generate PIN"}
         </button>
         <button
           type="button"
           onClick={() => setAccountToDelete(account)}
-          disabled={account.id === currentAccountId}
-          title={account.id === currentAccountId ? "You cannot delete the account you are currently using." : `Delete ${account.name}'s portal account`}
+          disabled={!canDeleteAccount}
+          title={account.id === currentAccountId
+            ? "You cannot delete the account you are currently using."
+            : account.isSuperAdmin
+              ? "The super administrator cannot be deleted."
+              : !canManageAccount
+                ? "This administrator has permissions outside your access."
+                : `Delete ${account.name}'s portal account`}
           aria-label={`Delete ${account.name}'s portal account`}
           className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border px-2.5 py-2 text-xs font-semibold text-destructive hover:border-destructive disabled:cursor-not-allowed disabled:opacity-40"
         >
@@ -1186,7 +1288,7 @@ function ManagementAccountsTable({
             <div className="flex min-w-0 items-start justify-between gap-3">
               <h3 className="break-words font-bold text-primary">{account.name}</h3>
               <span className="shrink-0 rounded-full bg-secondary px-2.5 py-1 text-xs font-semibold capitalize text-primary">
-                {account.role === "owner" ? "Administrator" : account.role}
+                {account.isSuperAdmin ? "Super administrator" : account.role === "owner" ? "Administrator" : account.role}
               </span>
             </div>
             <div className="grid gap-3 text-sm sm:grid-cols-2">
@@ -1199,9 +1301,18 @@ function ManagementAccountsTable({
                 <p className="mt-1 break-words">{account.phone || "Not provided"}</p>
               </div>
             </div>
+            {account.role === "owner" && (
+              <p className="text-xs text-muted-foreground">
+                Access: {account.isSuperAdmin ? "All permissions" : account.permissions.map((permission) => (
+                  managementPermissionOptions.find((item) => item.id === permission)?.label ?? permission
+                )).join(", ")}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-secondary/60 px-3 py-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Access PIN</span>
-              <span className={`break-all font-mono text-sm font-bold ${account.pin ? "text-primary" : "text-muted-foreground"}`}>{account.pin ?? "Not recoverable yet"}</span>
+              <span className={`break-all font-mono text-sm font-bold ${account.pin ? "text-primary" : "text-muted-foreground"}`}>
+                {account.pin ?? (canManageAdminAccount(currentUser, account) ? "Not recoverable yet" : "Restricted")}
+              </span>
             </div>
             {accountActions(account)}
           </article>
@@ -1214,13 +1325,22 @@ function ManagementAccountsTable({
           {table.visibleItems.map((account) => (
             <tr key={account.id} className="border-b border-border/70 last:border-0">
               <td className="break-words py-4 pr-4 font-semibold text-primary">{account.name}</td>
-              <td className="py-4 pr-4 capitalize">{account.role === "owner" ? "Administrator" : account.role}</td>
+              <td className="py-4 pr-4">
+                <span className="capitalize">{account.isSuperAdmin ? "Super administrator" : account.role === "owner" ? "Administrator" : account.role}</span>
+                {account.role === "owner" && !account.isSuperAdmin && (
+                  <span className="mt-1 block text-xs text-muted-foreground">
+                    {account.permissions.map((permission) => managementPermissionOptions.find((item) => item.id === permission)?.label ?? permission).join(", ")}
+                  </span>
+                )}
+              </td>
               <td className="space-y-1 py-4 pr-4">
                 {account.email && <div className="break-all">{account.email}</div>}
                 {account.phone && <div className="text-muted-foreground">{account.phone}</div>}
                 {!account.email && !account.phone && "Not provided"}
               </td>
-              <td className={`break-all py-4 pr-4 font-mono text-xs ${account.pin ? "font-bold text-primary" : "text-muted-foreground"}`}>{account.pin ?? "Not recoverable yet"}</td>
+              <td className={`break-all py-4 pr-4 font-mono text-xs ${account.pin ? "font-bold text-primary" : "text-muted-foreground"}`}>
+                {account.pin ?? (canManageAdminAccount(currentUser, account) ? "Not recoverable yet" : "Restricted")}
+              </td>
               <td className="py-4">{accountActions(account)}</td>
             </tr>
           ))}
@@ -1266,32 +1386,163 @@ function ManagementAccountsTable({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <EditAdminPermissionsDialog
+        account={accountToEdit}
+        actor={currentUser}
+        onOpenChange={(open) => { if (!open) setAccountToEdit(null); }}
+        onSave={onUpdateAdminPermissions}
+      />
     </div>
+  );
+}
+
+function EditAdminPermissionsDialog({
+  account,
+  actor,
+  onOpenChange,
+  onSave,
+}: {
+  account: ManagementAccount | null;
+  actor: ManagementUser;
+  onOpenChange: (open: boolean) => void;
+  onSave: (accountId: string, permissions: ManagementPermission[]) => Promise<ManagementAccount | null>;
+}) {
+  const [permissions, setPermissions] = useState<ManagementPermission[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setPermissions(account?.permissions ?? []);
+  }, [account]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!account || permissions.length === 0) return;
+    setSaving(true);
+    try {
+      const updated = await onSave(account.id, permissions);
+      if (updated) onOpenChange(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog open={Boolean(account)} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Administrator permissions</DialogTitle>
+          <DialogDescription>Choose what {account?.name} can access. Permissions outside your own access cannot be changed.</DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" onSubmit={(event) => { void submit(event); }}>
+          <div className="space-y-2">
+            {managementPermissionOptions.map((option) => {
+              const canChange = actor.isSuperAdmin || actor.permissions.includes(option.id);
+              const checked = permissions.includes(option.id);
+              return (
+                <label key={option.id} className={`flex items-start gap-3 rounded-lg border border-border p-3 ${canChange ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={!canChange}
+                    onChange={() => setPermissions((current) => checked
+                      ? current.filter((permission) => permission !== option.id)
+                      : [...current, option.id])}
+                    className="mt-0.5 h-4 w-4 accent-primary"
+                  />
+                  <span><span className="block text-sm font-semibold text-primary">{option.label}</span><span className="text-xs text-muted-foreground">{option.description}</span></span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => onOpenChange(false)} className="rounded-lg border border-border px-3 py-2 text-sm font-semibold text-muted-foreground">Cancel</button>
+            <button disabled={saving || permissions.length === 0} className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50">{saving ? "Saving…" : "Save access"}</button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ManagementAuditLog() {
+  const [events, setEvents] = useState<ManagementAuditEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refresh() {
+      try {
+        const latest = await callPortal<ManagementAuditEvent[]>("list_audit_log");
+        if (cancelled) return;
+        setEvents(latest);
+        setLoadError("");
+      } catch (error) {
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : "The audit log could not be loaded.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  return (
+    <section className="mt-6 border-t border-border pt-5">
+      <div className="mb-3"><h3 className="font-bold text-primary">Recent activity</h3><p className="mt-0.5 text-xs text-muted-foreground">Latest account, fleet, project, invoice, and driver check-in actions.</p></div>
+      {loadError ? (
+        <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{loadError}</p>
+      ) : loading ? (
+        <p className="text-sm text-muted-foreground">Loading activity…</p>
+      ) : events.length === 0 ? (
+        <p className="rounded-lg bg-secondary/60 p-4 text-sm text-muted-foreground">No activity has been recorded yet.</p>
+      ) : (
+        <ol className="max-h-96 space-y-2 overflow-y-auto">
+          {events.map((event) => (
+            <li key={event.id} className="rounded-lg border border-border px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm"><span className="font-semibold text-primary">{event.actorName}</span> {event.action} {event.entityType} <span className="font-semibold">{event.entityId}</span></p>
+                <time className="text-[11px] text-muted-foreground">{new Date(event.createdAt).toLocaleString()}</time>
+              </div>
+              <p className="mt-1 break-words text-xs text-muted-foreground">{Object.entries(event.details).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : String(value)}`).join(" · ")}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
 function CreateManagementAccountDialog({
   open,
   onOpenChange,
+  actor,
   onCreate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (values: { name: string; email: string; phone: string; role: ManagementRole }) => Promise<ManagementAccount | null>;
+  actor: ManagementUser;
+  onCreate: (values: { name: string; email: string; phone: string; role: ManagementRole; permissions?: ManagementPermission[] }) => Promise<ManagementAccount | null>;
 }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [role, setRole] = useState<ManagementRole>("client");
+  const [permissions, setPermissions] = useState<ManagementPermission[]>([]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const account = await onCreate({ name, email, phone, role });
+    const account = await onCreate({ name, email, phone, role, permissions });
     if (!account) return;
     setName("");
     setEmail("");
     setPhone("");
     setRole("client");
+    setPermissions([]);
   }
 
   return (
@@ -1299,7 +1550,7 @@ function CreateManagementAccountDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Create account</DialogTitle>
-          <DialogDescription>A unique five-digit PIN will be generated after the account is saved.</DialogDescription>
+          <DialogDescription>A unique five-digit PIN will be generated after the account is saved. Administrators are not super administrators.</DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={submit}>
           <div className="space-y-1.5">
@@ -1314,6 +1565,30 @@ function CreateManagementAccountDialog({
               <option value="owner">Administrator</option>
             </select>
           </div>
+          {role === "owner" && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-semibold text-primary">Administrator access</legend>
+              {managementPermissionOptions.map((option) => {
+                const canGrant = actor.isSuperAdmin || actor.permissions.includes(option.id);
+                const checked = permissions.includes(option.id);
+                return (
+                  <label key={option.id} className={`flex items-start gap-3 rounded-lg border border-border p-3 ${canGrant ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!canGrant}
+                      onChange={() => setPermissions((current) => checked
+                        ? current.filter((permission) => permission !== option.id)
+                        : [...current, option.id])}
+                      className="mt-0.5 h-4 w-4 accent-primary"
+                    />
+                    <span><span className="block text-sm font-semibold text-primary">{option.label}</span><span className="text-xs text-muted-foreground">{option.description}</span></span>
+                  </label>
+                );
+              })}
+              {permissions.length === 0 && <p className="text-xs text-destructive">Select at least one permission for this administrator.</p>}
+            </fieldset>
+          )}
           <div className="space-y-1.5">
             <Label htmlFor="account-email">Contact email{role === "owner" ? " (optional)" : ""}</Label>
             <Input id="account-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required={role !== "owner"} />
@@ -1322,15 +1597,18 @@ function CreateManagementAccountDialog({
             <Label htmlFor="account-phone">Phone (optional)</Label>
             <Input id="account-phone" type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} />
           </div>
-          <button className="w-full rounded-lg bg-primary px-5 py-3 text-sm font-bold text-primary-foreground hover:bg-brand-red">Create account</button>
+          <button disabled={role === "owner" && permissions.length === 0} className="w-full rounded-lg bg-primary px-5 py-3 text-sm font-bold text-primary-foreground hover:bg-brand-red disabled:cursor-not-allowed disabled:opacity-50">Create account</button>
         </form>
       </DialogContent>
     </Dialog>
   );
 }
 
-function OwnerOverview({ data, onOpenMap, onAssign, onViewProject, onDeleteProject, onStatusChange }: {
+function OwnerOverview({ data, canManageFleet, canManageProjects, canManageInvoices, onOpenMap, onAssign, onViewProject, onDeleteProject, onStatusChange }: {
   data: ManagementData;
+  canManageFleet: boolean;
+  canManageProjects: boolean;
+  canManageInvoices: boolean;
   onOpenMap: () => void;
   onAssign: (job: FleetJob) => void;
   onViewProject: (job: FleetJob) => void;
@@ -1346,20 +1624,22 @@ function OwnerOverview({ data, onOpenMap, onAssign, onViewProject, onDeleteProje
   return (
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Active projects" value={String(activeJobs)} icon={ListChecks} detail="Currently in progress or booked" />
-        <StatCard label="Available trucks" value={String(availableTrucks)} icon={Truck} detail={`Across ${data.trucks.length} vehicles`} />
-        <StatCard label="Drivers" value={String(data.drivers.length)} icon={Users} detail="In the operations roster" />
-        <StatCard label="Open invoices" value={String(unpaid)} icon={Banknote} detail="Draft or awaiting payment" />
+        {canManageProjects && <StatCard label="Active projects" value={String(activeJobs)} icon={ListChecks} detail="Currently in progress or booked" />}
+        {canManageFleet && <StatCard label="Available trucks" value={String(availableTrucks)} icon={Truck} detail={`Across ${data.trucks.length} vehicles`} />}
+        {canManageFleet && <StatCard label="Drivers" value={String(data.drivers.length)} icon={Users} detail="In the operations roster" />}
+        {canManageInvoices && <StatCard label="Open invoices" value={String(unpaid)} icon={Banknote} detail="Draft or awaiting payment" />}
       </div>
-      <div className="grid gap-5 xl:grid-cols-[1.4fr_0.8fr]">
-        <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <div><h2 className="font-bold text-primary">Recent projects</h2><p className="mt-1 text-sm text-muted-foreground">Assignments and delivery status.</p></div>
-            <button onClick={onOpenMap} className="inline-flex items-center gap-1 text-sm font-bold text-primary hover:text-brand-red">View fleet map <ArrowRight className="h-4 w-4" /></button>
-          </div>
-          <JobTable jobs={data.jobs} trucks={data.trucks} drivers={data.drivers} invoices={data.invoices} onAssign={onAssign} onView={onViewProject} onDelete={onDeleteProject} onStatusChange={onStatusChange} />
-        </section>
-        <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
+      <div className={`grid gap-5 ${canManageProjects && canManageFleet ? "xl:grid-cols-[1.4fr_0.8fr]" : ""}`}>
+        {canManageProjects && (
+          <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div><h2 className="font-bold text-primary">Recent projects</h2><p className="mt-1 text-sm text-muted-foreground">Assignments and delivery status.</p></div>
+              {canManageFleet && <button onClick={onOpenMap} className="inline-flex items-center gap-1 text-sm font-bold text-primary hover:text-brand-red">View fleet map <ArrowRight className="h-4 w-4" /></button>}
+            </div>
+            <JobTable jobs={data.jobs} trucks={data.trucks} drivers={data.drivers} invoices={data.invoices} onAssign={onAssign} onView={onViewProject} onDelete={onDeleteProject} onStatusChange={onStatusChange} />
+          </section>
+        )}
+        {canManageFleet && <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
           <div className="mb-4"><h2 className="font-bold text-primary">Fleet availability</h2><p className="mt-1 text-sm text-muted-foreground">Latest reported truck locations.</p></div>
           <div className="space-y-3">
             {data.trucks.slice(0, 4).map((truck) => (
@@ -1372,7 +1652,7 @@ function OwnerOverview({ data, onOpenMap, onAssign, onViewProject, onDeleteProje
               </div>
             ))}
           </div>
-        </section>
+        </section>}
       </div>
     </div>
   );
@@ -1793,10 +2073,11 @@ function TruckFormDialog({ open, onOpenChange, truck, status, statusLocked, onSa
   );
 }
 
-function FleetMap({ trucks, selectedTruckId, onSelect }: { trucks: FleetTruck[]; selectedTruckId: string | null; onSelect: (id: string) => void }) {
+function FleetMap({ trucks, drivers, selectedTruckId, onSelect }: { trucks: FleetTruck[]; drivers: FleetDriver[]; selectedTruckId: string | null; onSelect: (id: string) => void }) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<mapboxgl.Marker[]>([]);
+  const hasFittedLocationsRef = useRef(false);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [mapError, setMapError] = useState("");
   const token = import.meta.env["VITE_MAPBOX_ACCESS_TOKEN"]?.trim();
@@ -1822,6 +2103,10 @@ function FleetMap({ trucks, selectedTruckId, onSelect }: { trucks: FleetTruck[];
     }
     map.addControl(new mapboxgl.NavigationControl(), "top-right");
     mapRef.current = map;
+    const resizeObserver = typeof ResizeObserver === "undefined"
+      ? null
+      : new ResizeObserver(() => map.resize());
+    if (mapContainer.current) resizeObserver?.observe(mapContainer.current);
     let reportedMapError = false;
     map.once("load", () => {
       map.resize();
@@ -1838,6 +2123,7 @@ function FleetMap({ trucks, selectedTruckId, onSelect }: { trucks: FleetTruck[];
     return () => {
       markersRef.current.forEach((marker) => marker.remove());
       markersRef.current = [];
+      resizeObserver?.disconnect();
       mapRef.current = null;
       map.remove();
     };
@@ -1847,19 +2133,32 @@ function FleetMap({ trucks, selectedTruckId, onSelect }: { trucks: FleetTruck[];
     const map = mapRef.current;
     if (!map) return;
     markersRef.current.forEach((marker) => marker.remove());
-    markersRef.current = trucks
-      .filter((truck): truck is FleetTruck & { latitude: number; longitude: number } => truck.latitude !== null && truck.longitude !== null)
-      .map((truck) => {
+    const locatedTrucks = trucks.filter((truck): truck is FleetTruck & { latitude: number; longitude: number } => (
+      truck.latitude !== null && truck.longitude !== null
+      && Number.isFinite(truck.latitude) && Number.isFinite(truck.longitude)
+    ));
+    markersRef.current = locatedTrucks.map((truck) => {
+        const driver = drivers.find((item) => item.id === truck.driverId);
         const element = document.createElement("button");
         element.type = "button";
         element.className = "fleet-map-marker";
-        element.textContent = "T";
-        element.setAttribute("aria-label", `${truck.registration}, ${truck.locationName}`);
+        element.textContent = driver
+          ? driver.name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()
+          : "T";
+        element.setAttribute("aria-label", `${driver?.name ?? "Unassigned driver"}, ${truck.registration}, ${truck.locationName}`);
         element.addEventListener("click", () => onSelect(truck.id));
-        const popup = new mapboxgl.Popup({ offset: 18 }).setText(`${truck.registration} - ${truck.locationName}`);
+        const popup = new mapboxgl.Popup({ offset: 18 }).setText(
+          [driver?.name, truck.registration, truck.locationName].filter(Boolean).join(" · "),
+        );
         return new mapboxgl.Marker(element).setLngLat([truck.longitude, truck.latitude]).setPopup(popup).addTo(map);
       });
-  }, [onSelect, trucks]);
+    if (mapLoaded && locatedTrucks.length > 0 && !hasFittedLocationsRef.current) {
+      const bounds = new mapboxgl.LngLatBounds();
+      locatedTrucks.forEach((truck) => bounds.extend([truck.longitude, truck.latitude]));
+      map.fitBounds(bounds, { padding: 64, maxZoom: 8, duration: 0 });
+      hasFittedLocationsRef.current = true;
+    }
+  }, [drivers, mapLoaded, onSelect, trucks]);
 
   useEffect(() => {
     if (!selectedTruckId) return;
@@ -2141,27 +2440,27 @@ function InvoiceTable({
         <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No invoices match your search and filter.</p>
       ) : (
       <>
-      <div className="space-y-3 xl:hidden">
+      <div className="space-y-2 xl:hidden">
         {table.visibleItems.map((invoice) => (
-          <article key={invoice.id} className="space-y-4 rounded-xl border border-border p-4">
-            <div className="flex min-w-0 items-start justify-between gap-3">
+          <article key={invoice.id} className="space-y-3 rounded-lg border border-border p-3">
+            <div className="flex min-w-0 items-start justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="break-words font-bold text-primary">{invoice.id}</h3>
-                <p className="mt-1 break-words text-sm">{invoice.clientName}</p>
+                <h3 className="break-words text-sm font-bold text-primary">{invoice.id}</h3>
+                <p className="mt-0.5 break-words text-xs">{invoice.clientName}</p>
               </div>
               {statusControl(invoice)}
             </div>
-            <div className="grid grid-cols-2 gap-3 text-sm">
+            <div className="grid grid-cols-2 gap-2 text-sm">
               <div className="min-w-0">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Project</p>
-                <p className="mt-1 break-words">{invoice.jobId}</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Project</p>
+                <p className="mt-0.5 break-words text-xs">{invoice.jobId}</p>
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Amount</p>
-                <p className="mt-1 break-words font-semibold">{formatMoney(invoice.amount, invoice.currency)}</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Amount</p>
+                <p className="mt-0.5 break-words text-xs font-semibold">{formatMoney(invoice.amount, invoice.currency)}</p>
               </div>
             </div>
-            <button onClick={() => onPrint(invoice)} className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border px-3 py-2 text-sm font-bold text-primary hover:border-primary">
+            <button onClick={() => onPrint(invoice)} className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs font-bold text-primary hover:border-primary">
               <Download className="h-3.5 w-3.5" /> Save PDF
             </button>
             {deleteAction(invoice)}
@@ -2245,34 +2544,44 @@ function DriverPortal({ user, data, onLogout, onCheckIn }: { user: ManagementUse
   return (
     <PortalFrame title="Driver workspace" name={driver?.name ?? user.name} email={user.email} accountId={user.accountId ?? ""} onLogout={onLogout} role="Driver">
       {job ? (
-        <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
-          <section id="active-job" className="scroll-mt-24 rounded-2xl border border-border bg-card p-6 shadow-sm md:p-8">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div><p className="text-xs font-bold uppercase tracking-wide text-brand-red">Active job</p><h2 className="mt-2 text-2xl font-extrabold text-primary">{job.id}</h2><p className="mt-1 text-sm text-muted-foreground">{job.clientName}</p></div>
+        <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
+          <section id="active-job" className="scroll-mt-24 rounded-xl border border-border bg-card p-4 shadow-sm md:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div><p className="text-[11px] font-bold uppercase tracking-wide text-brand-red">Active job</p><h2 className="mt-1 text-xl font-extrabold text-primary">{job.id}</h2><p className="mt-0.5 text-sm text-muted-foreground">{job.clientName}</p></div>
               <StatusPill status={job.status} />
             </div>
-            <div className="mt-7 grid gap-4 sm:grid-cols-2">
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <DetailCard icon={MapPin} label="Collection" value={job.origin} />
               <DetailCard icon={Navigation} label="Delivery" value={job.destination} />
               <DetailCard icon={PackageSearch} label="Cargo" value={job.cargo} />
               <DetailCard icon={CalendarDays} label="Delivery date" value={formatDate(job.deliveryDate)} />
             </div>
-            <div className="mt-6 rounded-xl bg-secondary/70 p-4">
+            <div className="mt-4 rounded-lg bg-secondary/70 p-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Vehicle</p>
-              <p className="mt-1 font-bold text-primary">{truck ? `${truck.model} · ${truck.registration}` : "No truck assigned"}</p>
+              <p className="mt-0.5 text-sm font-bold text-primary">{truck ? `${truck.model} · ${truck.registration}` : "No truck assigned"}</p>
             </div>
-            <button onClick={checkIn} disabled={!truck} className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-brand-red px-5 py-3 font-display text-sm font-bold uppercase text-brand-red-foreground disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"><MapPin className="h-4 w-4" /> Check in</button>
-            <p className="mt-3 text-xs leading-5 text-muted-foreground">Check in shares your device location with the fleet dashboard. Allow location access when prompted.</p>
+            <button onClick={checkIn} disabled={!truck} className="mt-4 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-brand-red px-4 py-2 font-display text-xs font-bold uppercase text-brand-red-foreground disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"><MapPin className="h-4 w-4" /> Check in</button>
+            <p className="mt-2 text-xs leading-5 text-muted-foreground">Share your device location with operations. Allow location access when prompted.</p>
           </section>
-          <section id="latest-check-in" className="scroll-mt-24 rounded-2xl border border-border bg-card p-6 shadow-sm">
-            <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-secondary text-primary"><Clock className="h-5 w-5" /></span><div><h2 className="font-bold text-primary">Latest check-in</h2><p className="text-xs text-muted-foreground">Location saved for operations</p></div></div>
-            <p className="mt-6 text-2xl font-extrabold text-primary">{truck?.locationName ?? "Not available"}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{truck?.lastCheckIn ?? "No check-in received"}</p>
-            <div className="mt-6 rounded-xl bg-secondary/60 p-4 text-sm text-muted-foreground">Your dispatcher can see the latest location on the fleet map.</div>
+          <section id="latest-check-in" className="scroll-mt-24 rounded-xl border border-border bg-card p-4 shadow-sm">
+            <div className="flex items-center gap-2.5"><span className="grid h-9 w-9 place-items-center rounded-lg bg-secondary text-primary"><Clock className="h-4 w-4" /></span><div><h2 className="text-sm font-bold text-primary">Latest check-in</h2><p className="text-xs text-muted-foreground">Location saved for operations</p></div></div>
+            <p className="mt-4 text-xl font-extrabold text-primary">{truck?.locationName ?? "Not available"}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{truck?.lastCheckIn ?? "No check-in received"}</p>
+            <div className="mt-4 rounded-lg bg-secondary/60 p-3 text-xs text-muted-foreground">Your dispatcher can see the latest location on the fleet map.</div>
           </section>
         </div>
       ) : (
-        <section className="rounded-2xl border border-border bg-card p-10 text-center shadow-sm"><CheckCircle2 className="mx-auto h-10 w-10 text-primary" /><h2 className="mt-4 text-xl font-bold text-primary">No active job assigned</h2><p className="mt-2 text-sm text-muted-foreground">Your next project will appear here once operations assigns it.</p></section>
+        <section id="active-job" className="rounded-xl border border-border bg-card p-5 text-center shadow-sm">
+          <CheckCircle2 className="mx-auto h-8 w-8 text-primary" />
+          <h2 className="mt-3 text-lg font-bold text-primary">No active job assigned</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Your next project will appear here once operations assigns it.</p>
+          {truck && (
+            <div id="latest-check-in" className="mx-auto mt-4 flex max-w-md flex-col items-center gap-2 border-t border-border pt-4 sm:flex-row sm:justify-between">
+              <p className="text-xs text-muted-foreground">You can still share your location for {truck.registration}.</p>
+              <button onClick={checkIn} className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-brand-red px-3 py-1.5 text-xs font-bold text-brand-red-foreground"><MapPin className="h-3.5 w-3.5" /> Check in</button>
+            </div>
+          )}
+        </section>
       )}
     </PortalFrame>
   );
@@ -2284,24 +2593,24 @@ function ClientPortal({ user, data, onLogout, onPrintInvoice }: { user: Manageme
   const invoices = data.invoices.filter((invoice) => invoice.clientEmail.toLowerCase() === clientEmail.toLowerCase());
   return (
     <PortalFrame title="Client portal" name={user.name} email={user.email} accountId={user.accountId ?? ""} onLogout={onLogout} role="Client">
-      <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
-        <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
-          <div className="mb-5"><h2 className="text-lg font-bold text-primary">My deliveries</h2><p className="mt-1 text-sm text-muted-foreground">Current job status and planned delivery.</p></div>
+      <div className="grid gap-4 xl:grid-cols-[1.1fr_0.9fr]">
+        <section id="client-deliveries" className="rounded-xl border border-border bg-card p-4 shadow-sm md:p-5">
+          <div className="mb-4"><h2 className="text-base font-bold text-primary">My deliveries</h2><p className="mt-0.5 text-xs text-muted-foreground">Current job status and planned delivery.</p></div>
           {jobs.length ? (
             <div className="space-y-3">
               {jobs.map((job) => (
-                <article key={job.id} className="rounded-xl border border-border p-4">
+                <article key={job.id} className="rounded-lg border border-border p-3">
                   <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="font-bold text-primary">{job.id}</p><p className="mt-1 text-xs text-muted-foreground">Tracking number: {job.trackingId ?? "Ask your dispatcher for your tracking number"}</p><p className="mt-1 text-xs text-muted-foreground">{job.cargo}</p></div><StatusPill status={job.status} /></div>
-                  <div className="mt-4 flex items-center gap-2 text-sm"><span>{job.origin}</span><ArrowRight className="h-4 w-4 text-brand-red" /><span>{job.destination}</span></div>
+                  <div className="mt-3 flex items-center gap-2 text-sm"><span>{job.origin}</span><ArrowRight className="h-4 w-4 shrink-0 text-brand-red" /><span>{job.destination}</span></div>
                   <p className="mt-2 text-xs text-muted-foreground">Planned delivery: {formatDate(job.deliveryDate)}</p>
                 </article>
               ))}
             </div>
-          ) : <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No projects are linked to this account.</p>}
+          ) : <p className="rounded-lg bg-secondary/60 p-4 text-center text-sm text-muted-foreground">No projects are linked to this account.</p>}
         </section>
-        <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:p-6">
-          <div className="mb-5"><h2 className="text-lg font-bold text-primary">My invoices</h2><p className="mt-1 text-sm text-muted-foreground">View and save invoice PDFs.</p></div>
-          {invoices.length ? <InvoiceTable invoices={invoices} onPrint={onPrintInvoice} /> : <p className="rounded-xl bg-secondary/60 p-6 text-center text-sm text-muted-foreground">No invoices are available yet.</p>}
+        <section id="client-invoices" className="rounded-xl border border-border bg-card p-4 shadow-sm md:p-5">
+          <div className="mb-4"><h2 className="text-base font-bold text-primary">My invoices</h2><p className="mt-0.5 text-xs text-muted-foreground">View and save invoice PDFs.</p></div>
+          {invoices.length ? <InvoiceTable invoices={invoices} onPrint={onPrintInvoice} /> : <p className="rounded-lg bg-secondary/60 p-4 text-center text-sm text-muted-foreground">No invoices are available yet.</p>}
         </section>
       </div>
     </PortalFrame>
@@ -2310,21 +2619,21 @@ function ClientPortal({ user, data, onLogout, onPrintInvoice }: { user: Manageme
 
 function PortalFrame({ title, name, email, accountId, onLogout, role, children }: { title: string; name: string; email: string; accountId: string; onLogout: () => void; role: string; children: ReactNode }) {
   return (
-    <div className="min-h-screen bg-secondary/50 px-4 py-6 pb-24 md:px-8 md:py-8">
-      <div className="mx-auto max-w-7xl">
-        <header className="sticky top-0 z-30 mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-card/95 p-4 shadow-sm backdrop-blur md:p-5">
-          <div className="flex items-center gap-3">
-            <span className="grid h-11 w-11 place-items-center rounded-xl bg-primary text-primary-foreground">{role === "Driver" ? <Truck className="h-5 w-5" /> : <Building2 className="h-5 w-5" />}</span>
-            <div><p className="text-xs font-bold uppercase tracking-wide text-brand-red">{role} access</p><h1 className="text-lg font-extrabold text-primary">{title}</h1></div>
+    <div className="min-h-screen bg-secondary/50 px-3 py-4 pb-20 sm:px-4 md:py-5">
+      <div className="mx-auto max-w-6xl">
+        <header className="sticky top-0 z-30 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/95 px-3 py-2.5 shadow-sm backdrop-blur sm:px-4">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-9 w-9 place-items-center rounded-lg bg-primary text-primary-foreground">{role === "Driver" ? <Truck className="h-4 w-4" /> : <Building2 className="h-4 w-4" />}</span>
+            <div><p className="text-[10px] font-bold uppercase tracking-wide text-brand-red">{role} access</p><h1 className="text-base font-extrabold text-primary">{title}</h1></div>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2.5">
             <NotificationCenter accountId={accountId} />
-            <div className="hidden text-right sm:block"><p className="text-sm font-bold text-primary">{name}</p><p className="text-xs text-muted-foreground">{email}</p></div>
-            <button onClick={onLogout} className="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-semibold text-muted-foreground hover:bg-secondary"><LogOut className="h-4 w-4" /> Sign out</button>
+            <div className="hidden text-right sm:block"><p className="text-xs font-bold text-primary">{name}</p><p className="text-[11px] text-muted-foreground">{email}</p></div>
+            <button onClick={onLogout} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-semibold text-muted-foreground hover:bg-secondary"><LogOut className="h-3.5 w-3.5" /> Sign out</button>
           </div>
         </header>
         {children}
-        <p className="mt-6 text-center text-xs text-muted-foreground">Changes are saved only in this browser.</p>
+        <p className="mt-4 text-center text-[11px] text-muted-foreground">Changes are saved only in this browser.</p>
       </div>
       <nav aria-label={`${role} navigation`} className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-border bg-background/95 px-2 pb-[env(safe-area-inset-bottom)] pt-2 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:hidden">
         {role === "Driver" ? (
@@ -2345,7 +2654,7 @@ function PortalFrame({ title, name, email, accountId, onLogout, role, children }
 }
 
 function DetailCard({ icon: Icon, label, value }: { icon: typeof MapPin; label: string; value: string }) {
-  return <div className="rounded-xl bg-secondary/60 p-4"><div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Icon className="h-4 w-4 text-brand-red" />{label}</div><p className="mt-2 font-bold text-primary">{value}</p></div>;
+  return <div className="rounded-lg bg-secondary/60 p-3"><div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"><Icon className="h-3.5 w-3.5 text-brand-red" />{label}</div><p className="mt-1 text-sm font-bold text-primary">{value}</p></div>;
 }
 
 function StatusPill({ status }: { status: JobStatus | InvoiceStatus | TruckStatus }) {
@@ -2356,7 +2665,7 @@ function StatusPill({ status }: { status: JobStatus | InvoiceStatus | TruckStatu
       : status === "Maintenance" || status === "Draft"
         ? "bg-amber-100 text-amber-900"
         : "bg-secondary text-secondary-foreground";
-  return <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-bold ${style}`}>{status}</span>;
+  return <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${style}`}>{status}</span>;
 }
 
 function InvoicePrintLayer({ invoice }: { invoice: FleetInvoice | null }) {

@@ -1,16 +1,39 @@
 export type ManagementRole = "owner" | "driver" | "client";
+export type ManagementPermission = "fleet" | "projects" | "invoices" | "accounts" | "support";
 export type TruckStatus = "Available" | "On job" | "Maintenance";
 export type JobStatus = "Booked" | "At pickup" | "In transit" | "Delivered";
 export type InvoiceStatus = "Draft" | "Sent" | "Paid";
+
+export const managementPermissionOptions: Array<{ id: ManagementPermission; label: string; description: string }> = [
+  { id: "fleet", label: "Fleet & map", description: "Manage trucks and view driver locations" },
+  { id: "projects", label: "Projects", description: "Create, assign, update, and remove projects" },
+  { id: "invoices", label: "Invoices", description: "Create, update, and remove invoices" },
+  { id: "accounts", label: "Accounts & audit log", description: "Manage portal accounts and review activity" },
+  { id: "support", label: "Support inbox", description: "Open the Tawk.to support workspace" },
+];
 
 export type ManagementUser = {
   role: ManagementRole;
   email: string;
   name: string;
+  isSuperAdmin: boolean;
+  permissions: ManagementPermission[];
   accountId?: string;
   driverId?: string | null;
   clientEmail?: string | null;
 };
+
+export function hasManagementPermission(user: ManagementUser, permission: ManagementPermission) {
+  return user.isSuperAdmin || user.permissions.includes(permission);
+}
+
+export function canManageAdminAccount(
+  actor: Pick<ManagementUser, "isSuperAdmin" | "permissions">,
+  target: Pick<ManagementAccount, "isSuperAdmin" | "permissions">,
+) {
+  return actor.isSuperAdmin
+    || (!target.isSuperAdmin && target.permissions.every((permission) => actor.permissions.includes(permission)));
+}
 
 export type PortalNotification = {
   id: string;
@@ -20,6 +43,16 @@ export type PortalNotification = {
   entityId: string | null;
   createdAt: string;
   readAt: string | null;
+};
+
+export type ManagementAuditEvent = {
+  id: string;
+  actorName: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  details: Record<string, unknown>;
+  createdAt: string;
 };
 
 export type ManagementAccount = ManagementUser & {
@@ -33,6 +66,8 @@ export function toManagementUser(account: ManagementAccount): ManagementUser {
     role: account.role,
     email: account.email,
     name: account.name,
+    isSuperAdmin: account.isSuperAdmin,
+    permissions: account.permissions,
     accountId: account.id,
     ...(account.driverId ? { driverId: account.driverId } : {}),
     ...(account.clientEmail ? { clientEmail: account.clientEmail } : {}),
