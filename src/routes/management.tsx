@@ -915,6 +915,7 @@ function OwnerPortal({
       <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
         <SheetContent side="left" className="w-[min(20rem,85vw)] overflow-y-auto px-4 pb-[env(safe-area-inset-bottom)] pt-8 md:hidden">
           <SheetHeader className="mb-6 pr-8 text-left">
+            <img src={logo} alt="Chirex Logistics" className="mb-4 h-10 w-auto self-start" />
             <SheetTitle>Admin areas</SheetTitle>
             <SheetDescription>Choose an area to manage.</SheetDescription>
           </SheetHeader>
