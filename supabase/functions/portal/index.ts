@@ -38,6 +38,7 @@ const encoder = new TextEncoder();
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const authSecret = Deno.env.get("APP_AUTH_SECRET");
+const pinEncryptionSecret = Deno.env.get("APP_PIN_ENCRYPTION_KEY");
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -110,6 +111,53 @@ async function getSigningKey() {
   return crypto.subtle.importKey("raw", encoder.encode(authSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
+async function getPinEncryptionKey() {
+  if (!pinEncryptionSecret) {
+    throw new Error("Configure APP_PIN_ENCRYPTION_KEY as a Supabase Edge Function secret.");
+  }
+  let keyBytes: Uint8Array;
+  try {
+    const binary = atob(pinEncryptionSecret);
+    keyBytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch {
+    throw new Error("APP_PIN_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");
+  }
+  if (keyBytes.length !== 32) {
+    throw new Error("APP_PIN_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");
+  }
+  return crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function encryptPin(pin: string, accountId: string) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: encoder.encode(accountId) },
+    await getPinEncryptionKey(),
+    encoder.encode(pin),
+  );
+  return `${encodeBase64Url(iv)}.${encodeBase64Url(new Uint8Array(encrypted))}`;
+}
+
+async function decryptPin(encryptedPin: string | null, accountId: string) {
+  if (!encryptedPin) return undefined;
+  const [encodedIv, encodedCiphertext, extra] = encryptedPin.split(".");
+  if (!encodedIv || !encodedCiphertext || extra) {
+    throw new Error("An account PIN has an invalid encrypted format.");
+  }
+  try {
+    const decrypted = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: decodeBase64Url(encodedIv), additionalData: encoder.encode(accountId) },
+      await getPinEncryptionKey(),
+      decodeBase64Url(encodedCiphertext),
+    );
+    const pin = new TextDecoder().decode(decrypted);
+    if (!/^\d{5}$/.test(pin)) throw new Error("Invalid PIN value.");
+    return pin;
+  } catch {
+    throw new Error("An account PIN could not be decrypted. Verify APP_PIN_ENCRYPTION_KEY.");
+  }
+}
+
 async function createSession(account: Account) {
   const claims: SessionClaims = { sub: account.id, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 8 };
   const content = encodeBase64Url(encoder.encode(JSON.stringify(claims)));
@@ -167,7 +215,11 @@ function newPin() {
 async function createAccountWithPin(client: SupabaseClient, account: Record<string, unknown>) {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const pin = newPin();
-    const { data, error } = await client.rpc("create_management_account", { p_account: account, p_pin: pin });
+    const pinEncrypted = await encryptPin(pin, String(account["id"]));
+    const { data, error } = await client.rpc("create_management_account", {
+      p_account: { ...account, pinEncrypted },
+      p_pin: pin,
+    });
     if (!error) return { account: publicAccount(asAccount(data as Record<string, unknown>), pin) };
     if (!error.message.includes("PIN already assigned")) throw error;
   }
@@ -273,21 +325,68 @@ Deno.serve(async (request) => {
     if (action === "load_data") {
       return jsonResponse({ result: filterDataForAccount(await readManagementData(client), account) });
     }
+    if (action === "list_notifications") {
+      const { data, error } = await client
+        .from("portal_notifications")
+        .select("id, event_type, title, body, entity_id, created_at, read_at")
+        .eq("account_id", account.id)
+        .order("created_at", { ascending: false })
+        .limit(50);
+      if (error) throw error;
+      const notifications = (data ?? []).map((item) => ({
+        id: item.id,
+        eventType: item.event_type,
+        title: item.title,
+        body: item.body,
+        entityId: item.entity_id,
+        createdAt: item.created_at,
+        readAt: item.read_at,
+      }));
+      return jsonResponse({ result: notifications });
+    }
+    if (action === "mark_notification_read") {
+      const notificationId = typeof payload["id"] === "string" ? payload["id"].trim() : "";
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(notificationId)) {
+        return jsonResponse({ error: "Select a valid notification." }, 400);
+      }
+      const { data, error } = await client
+        .from("portal_notifications")
+        .update({ read_at: new Date().toISOString() })
+        .eq("id", notificationId)
+        .eq("account_id", account.id)
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return jsonResponse({ error: "The notification could not be found." }, 404);
+      return jsonResponse({ result: true });
+    }
+    if (action === "mark_all_notifications_read") {
+      const { error } = await client
+        .from("portal_notifications")
+        .update({ read_at: new Date().toISOString() })
+        .eq("account_id", account.id)
+        .is("read_at", null);
+      if (error) throw error;
+      return jsonResponse({ result: true });
+    }
     if (action === "list_accounts") {
       if (account.role !== "owner") return jsonResponse({ error: "Administrator access is required." }, 403);
       const { data, error } = await client
         .from("portal_accounts")
-        .select("id, role, name, email, phone, driver_id, client_email")
+        .select("id, role, name, email, phone, driver_id, client_email, pin_encrypted")
         .order("created_at", { ascending: true });
       if (error) throw error;
-      const accounts = (data ?? []).map((item) => asAccount({
-        id: item.id,
-        role: item.role,
-        name: item.name,
-        email: item.email,
-        phone: item.phone,
-        driverId: item.driver_id,
-        clientEmail: item.client_email,
+      const accounts = await Promise.all((data ?? []).map(async (item) => {
+        const account = asAccount({
+          id: item.id,
+          role: item.role,
+          name: item.name,
+          email: item.email,
+          phone: item.phone,
+          driverId: item.driver_id,
+          clientEmail: item.client_email,
+        });
+        return publicAccount(account, await decryptPin(item.pin_encrypted, account.id));
       }));
       return jsonResponse({ result: accounts });
     }
@@ -313,6 +412,42 @@ Deno.serve(async (request) => {
         clientEmail: role === "client" ? email : null,
       });
       return jsonResponse({ result: newAccount });
+    }
+    if (action === "reset_pin") {
+      if (account.role !== "owner") return jsonResponse({ error: "Administrator access is required." }, 403);
+      const accountId = typeof payload["id"] === "string" ? payload["id"].trim() : "";
+      if (!accountId) return jsonResponse({ error: "Select an account to reset." }, 400);
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const pin = newPin();
+        const pinEncrypted = await encryptPin(pin, accountId);
+        const { data, error } = await client.rpc("reset_management_pin", {
+          p_account_id: accountId,
+          p_pin: pin,
+          p_pin_encrypted: pinEncrypted,
+        });
+        if (!error) {
+          if (!data) return jsonResponse({ error: "The account could not be found." }, 404);
+          return jsonResponse({ result: { account: publicAccount(asAccount(data as Record<string, unknown>), pin) } });
+        }
+        if (!error.message.includes("PIN already assigned")) throw error;
+      }
+      throw new Error("Could not allocate a unique PIN. Please try again.");
+    }
+    if (action === "delete_account") {
+      if (account.role !== "owner") return jsonResponse({ error: "Administrator access is required." }, 403);
+      const accountId = typeof payload["id"] === "string" ? payload["id"].trim() : "";
+      if (!accountId) return jsonResponse({ error: "Select an account to delete." }, 400);
+      if (accountId === account.id) return jsonResponse({ error: "You cannot delete the account you are currently using." }, 409);
+      const { data: deleted, error } = await client.rpc("delete_management_account", {
+        p_account_id: accountId,
+        p_current_account_id: account.id,
+      });
+      if (error) {
+        if (error.message.includes("Cannot delete")) return jsonResponse({ error: error.message }, 409);
+        throw error;
+      }
+      if (!deleted) return jsonResponse({ error: "The account could not be found." }, 404);
+      return jsonResponse({ result: true });
     }
     if (action === "save_data") {
       if (account.role !== "owner") return jsonResponse({ error: "Administrator access is required." }, 403);

@@ -12,6 +12,16 @@ export type ManagementUser = {
   clientEmail?: string | null;
 };
 
+export type PortalNotification = {
+  id: string;
+  eventType: "driver_checkin" | "job_assigned" | "job_reassigned" | "job_status" | "invoice_created" | "invoice_sent" | "invoice_paid";
+  title: string;
+  body: string;
+  entityId: string | null;
+  createdAt: string;
+  readAt: string | null;
+};
+
 export type ManagementAccount = ManagementUser & {
   id: string;
   pin?: string;
