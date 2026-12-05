@@ -11,6 +11,10 @@ import type { ManagementUser } from "@/lib/management-types";
 
 const themeColor = "#b8202e";
 
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+};
+
 export const Route = createFileRoute("/app")({
   head: () => ({
     meta: [
@@ -31,6 +35,32 @@ export const Route = createFileRoute("/app")({
 
 function AppEntry() {
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tankisol_install") !== "1") return;
+
+    let deferredPrompt: InstallPromptEvent | null = null;
+    const captureInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      deferredPrompt = event as InstallPromptEvent;
+    };
+    const promptOnClick = () => {
+      if (!deferredPrompt) return;
+      const installPrompt = deferredPrompt;
+      deferredPrompt = null;
+      window.removeEventListener("click", promptOnClick);
+      void installPrompt.prompt().catch((error: unknown) => {
+        console.error("PWA installation prompt could not be shown.", error);
+      });
+    };
+
+    window.addEventListener("beforeinstallprompt", captureInstallPrompt);
+    window.addEventListener("click", promptOnClick);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", captureInstallPrompt);
+      window.removeEventListener("click", promptOnClick);
+    };
+  }, []);
 
   useEffect(() => {
     if (!import.meta.env.PROD) return;

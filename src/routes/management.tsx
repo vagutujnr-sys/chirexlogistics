@@ -781,7 +781,7 @@ function OwnerPortal({
   return (
     <div className="min-h-screen overflow-x-clip bg-secondary/50 pb-32 md:h-screen md:overflow-hidden md:pb-0">
       <div className="flex min-h-[calc(100vh-5rem)] flex-col md:h-screen md:flex-row">
-        <aside className="z-30 w-full shrink-0 border-b border-border bg-card p-3 shadow-sm md:fixed md:inset-y-0 md:left-0 md:h-screen md:w-60 md:overflow-y-auto md:border-b-0 md:border-r md:p-5">
+        <aside className="hidden z-30 w-full shrink-0 border-b border-border bg-card p-3 shadow-sm md:fixed md:inset-y-0 md:left-0 md:block md:h-screen md:w-60 md:overflow-y-auto md:border-b-0 md:border-r md:p-5">
           <div className="flex items-center gap-3 px-2 py-2">
             <img src={logo} alt="Chirex Logistics" className="h-9 w-auto" />
             <span className="min-w-0 flex-1 truncate text-sm font-bold text-primary md:hidden">{user.name}</span>
