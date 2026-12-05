@@ -1547,7 +1547,7 @@ function CreateManagementAccountDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Create account</DialogTitle>
           <DialogDescription>A unique five-digit PIN will be generated after the account is saved. Administrators are not super administrators.</DialogDescription>
